@@ -51,17 +51,25 @@ export const AdminShell: React.FC<AdminShellProps> = ({
   headerRight,
   children,
 }) => {
-  const { user, isChecking, bootstrap, refreshBootstrap, logout } = useAdminAuth();
+  const {
+    user,
+    isChecking,
+    bootstrap,
+    isLoadingBootstrap,
+    bootstrapError,
+    refreshBootstrap,
+    logout,
+  } = useAdminAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const currentPath =
     (typeof window !== 'undefined' ? window.location.pathname : '/').replace(/\/+$/, '') || '/';
 
   useEffect(() => {
-    if (user && !bootstrap) {
+    if (user && !bootstrap && !isLoadingBootstrap && !bootstrapError) {
       void refreshBootstrap(false);
     }
-  }, [user, bootstrap, refreshBootstrap]);
+  }, [user, bootstrap, isLoadingBootstrap, bootstrapError, refreshBootstrap]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -259,10 +267,38 @@ export const AdminShell: React.FC<AdminShellProps> = ({
           </div>
 
           {!bootstrap ? (
-            <div className="py-20 flex flex-col items-center justify-center gap-3">
-              <BrandApertureMark size={48} />
-              <p className="text-[13px] font-medium text-neutral-500">Synchronizing CMS data...</p>
-            </div>
+            bootstrapError ? (
+              <div className="py-16 max-w-md mx-auto text-center space-y-4">
+                <BrandApertureMark size={44} />
+                <div className="rounded-2xl border border-red-200 bg-white p-6 space-y-3 shadow-xs">
+                  <p className="text-[15px] font-bold text-neutral-900">
+                    Unable to load CMS data
+                  </p>
+                  <p className="text-[13px] text-neutral-600">{bootstrapError}</p>
+                  <div className="flex items-center justify-center gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => void refreshBootstrap(true)}
+                      className="px-4 py-2 rounded-xl bg-[#E51B2A] hover:bg-[#c81523] text-white text-[13px] font-semibold cursor-pointer"
+                    >
+                      Retry Sync
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      className="px-4 py-2 rounded-xl border border-neutral-300 bg-white hover:border-neutral-400 text-neutral-700 text-[13px] font-semibold cursor-pointer"
+                    >
+                      Sign In Again
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="py-20 flex flex-col items-center justify-center gap-3">
+                <BrandApertureMark size={48} />
+                <p className="text-[13px] font-medium text-neutral-500">Synchronizing CMS data...</p>
+              </div>
+            )
           ) : (
             children
           )}

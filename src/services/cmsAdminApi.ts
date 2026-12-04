@@ -24,6 +24,62 @@ export function getAdminBearerToken(): string | null {
   return inMemoryAdminToken;
 }
 
+const UI_CACHE_KEY = '360_cms_ui_snapshot_v1';
+const UI_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export interface CachedAdminUiSnapshot {
+  user: CmsUserAccount;
+  bootstrap: AdminBootstrapPayload | null;
+  savedAtMs: number;
+}
+
+export function readCachedAdminSnapshot(): CachedAdminUiSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(UI_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedAdminUiSnapshot;
+    if (!parsed?.user || typeof parsed.savedAtMs !== 'number') return null;
+    if (Date.now() - parsed.savedAtMs > UI_CACHE_TTL_MS) {
+      window.sessionStorage.removeItem(UI_CACHE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedAdminSnapshot(
+  user: CmsUserAccount | null,
+  bootstrap: AdminBootstrapPayload | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!user) {
+      window.sessionStorage.removeItem(UI_CACHE_KEY);
+      return;
+    }
+    const payload: CachedAdminUiSnapshot = {
+      user,
+      bootstrap,
+      savedAtMs: Date.now(),
+    };
+    window.sessionStorage.setItem(UI_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore quota or storage restriction errors cleanly
+  }
+}
+
+export function clearAdminUiSnapshot(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(UI_CACHE_KEY);
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
+
 export interface AdminAuthStatus {
   setupRequired: boolean;
   envConfigured: boolean;
@@ -54,12 +110,30 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set('Authorization', `Bearer ${inMemoryAdminToken}`);
   }
 
-  const res = await fetch(path, {
-    ...init,
-    headers,
-    credentials: 'same-origin',
-    cache: 'no-store',
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12_000);
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Server request timed out. Please retry.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  if (res.status === 401) {
+    clearAdminUiSnapshot();
+  }
 
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };
@@ -109,6 +183,7 @@ export async function fetchAdminSessionUser(): Promise<CmsUserAccount | null> {
 
 export async function logoutAdminAccount(): Promise<void> {
   setAdminBearerToken(null);
+  clearAdminUiSnapshot();
   try {
     await adminFetch('/api/admin/auth/logout', { method: 'POST' });
   } catch {
@@ -116,8 +191,9 @@ export async function logoutAdminAccount(): Promise<void> {
   }
 }
 
-export async function fetchAdminBootstrap(): Promise<AdminBootstrapPayload> {
-  return adminFetch<AdminBootstrapPayload>('/api/admin/bootstrap');
+export async function fetchAdminBootstrap(forceRefresh = false): Promise<AdminBootstrapPayload> {
+  const suffix = forceRefresh ? '?refresh=1' : '';
+  return adminFetch<AdminBootstrapPayload>(`/api/admin/bootstrap${suffix}`);
 }
 
 export async function saveAdminSettings(settings: SiteSettings): Promise<SiteSettings> {

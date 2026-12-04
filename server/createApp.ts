@@ -154,29 +154,43 @@ function sanitizeUserAccount(user: CmsUserAccount): CmsUserAccount {
 }
 
 let authBackupHydrated = false;
+let activeAuthHydration: Promise<void> | null = null;
 async function ensureAuthBackupHydrated(): Promise<void> {
   if (authBackupHydrated) return;
-  authBackupHydrated = true;
-  const state = loadPersistedRuntimeState();
-  if (state.rootAdminHash && state.users.length > 0) return;
+  if (activeAuthHydration) return activeAuthHydration;
 
-  const remoteAuth = await fetchAdminAuthBackupFromSupabase();
-  if (!remoteAuth) return;
+  activeAuthHydration = (async () => {
+    try {
+      const state = loadPersistedRuntimeState();
+      if (state.rootAdminHash && state.users.length > 0) {
+        authBackupHydrated = true;
+        return;
+      }
 
-  const nextRoot = state.rootAdminHash || remoteAuth.rootAdminHash;
-  const nextUsers =
-    state.users.length > 0
-      ? state.users
-      : Array.isArray(remoteAuth.users)
-        ? remoteAuth.users
-        : [];
-  if (nextRoot !== state.rootAdminHash || nextUsers.length !== state.users.length) {
-    savePersistedRuntimeState({
-      ...state,
-      rootAdminHash: nextRoot,
-      users: nextUsers,
-    });
-  }
+      const remoteAuth = await fetchAdminAuthBackupFromSupabase();
+      authBackupHydrated = true;
+      if (!remoteAuth) return;
+
+      const nextRoot = state.rootAdminHash || remoteAuth.rootAdminHash;
+      const nextUsers =
+        state.users.length > 0
+          ? state.users
+          : Array.isArray(remoteAuth.users)
+            ? remoteAuth.users
+            : [];
+      if (nextRoot !== state.rootAdminHash || nextUsers.length !== state.users.length) {
+        savePersistedRuntimeState({
+          ...state,
+          rootAdminHash: nextRoot,
+          users: nextUsers,
+        });
+      }
+    } finally {
+      activeAuthHydration = null;
+    }
+  })();
+
+  return activeAuthHydration;
 }
 
 export function createApiApp(): express.Express {
@@ -672,11 +686,14 @@ ${xmlRows}
   /* PROTECTED CMS ADMIN PORTAL ROUTES                                        */
   /* ------------------------------------------------------------------------ */
 
-  app.get('/api/admin/bootstrap', requireAdminAuth(), async (_req, res) => {
-    await ensureAuthBackupHydrated();
-    const { cms: fullCms, cloudMedia } = await ensureAdminCmsLoaded(true);
+  app.get('/api/admin/bootstrap', requireAdminAuth(), async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
+    const [, { cms: fullCms, cloudMedia }, supabaseEnquiries] = await Promise.all([
+      ensureAuthBackupHydrated(),
+      ensureAdminCmsLoaded(forceRefresh),
+      fetchEnquiriesFromSupabase(),
+    ]);
     const state = loadPersistedRuntimeState();
-    const supabaseEnquiries = await fetchEnquiriesFromSupabase();
 
     let mergedEnquiries = state.enquiries;
     if (supabaseEnquiries && supabaseEnquiries.length > 0) {
@@ -1363,8 +1380,9 @@ ${xmlRows}
 
   /* ----------------------------- MEDIA LIBRARY ---------------------------- */
 
-  app.get('/api/admin/media', requireAdminAuth(), async (_req, res) => {
-    const supabaseMedia = await listMediaFromSupabaseStorage();
+  app.get('/api/admin/media', requireAdminAuth(), async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
+    const supabaseMedia = await listMediaFromSupabaseStorage(forceRefresh);
     res.json({ media: getAllMediaLibraryItems(supabaseMedia) });
   });
 

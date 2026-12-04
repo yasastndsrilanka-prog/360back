@@ -16,6 +16,7 @@ import {
   getConfiguredCmsBackendOrigin,
   getServerSupabaseConfig,
   getSupabaseConnectionSummary,
+  invalidateSupabaseMediaCache,
   listMediaFromSupabaseStorage,
 } from './supabaseServer';
 
@@ -25,7 +26,15 @@ let lastAdminRefreshMs = 0;
 let activeAdminRefreshPromise: Promise<{ cms: CmsPublicData; cloudMedia: MediaLibraryItem[] }> | null =
   null;
 
-const REMOTE_CACHE_TTL_MS = 15_000;
+const REMOTE_CACHE_TTL_MS = 30_000;
+
+export function invalidateCmsReadCaches(includeMedia = false): void {
+  lastRemoteRefreshMs = 0;
+  lastAdminRefreshMs = 0;
+  if (includeMedia) {
+    invalidateSupabaseMediaCache();
+  }
+}
 
 function normalizeMatchToken(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -292,7 +301,12 @@ export function updatePersistedCmsState(
 ): PersistedRuntimeState {
   const current = loadPersistedRuntimeState();
   const next = mutator(current);
-  return savePersistedRuntimeState(next, options);
+  const saved = savePersistedRuntimeState(next, options);
+  if (options?.bumpCmsTimestamp) {
+    lastRemoteRefreshMs = 0;
+    lastAdminRefreshMs = 0;
+  }
+  return saved;
 }
 
 /**
@@ -386,7 +400,7 @@ export async function ensureAdminCmsLoaded(
     lastAdminRefreshMs > 0 &&
     now - lastAdminRefreshMs < REMOTE_CACHE_TTL_MS
   ) {
-    const cloudMedia = await listMediaFromSupabaseStorage();
+    const cloudMedia = await listMediaFromSupabaseStorage(false);
     return {
       cms: attachMatchedStorageLogos(getFullCmsState(), getAllMediaLibraryItems(cloudMedia)),
       cloudMedia,
@@ -401,7 +415,7 @@ export async function ensureAdminCmsLoaded(
     try {
       const [fromSupabase, cloudMedia] = await Promise.all([
         fetchAdminCmsFromSupabase(),
-        listMediaFromSupabaseStorage(),
+        listMediaFromSupabaseStorage(forceRefresh),
       ]);
       const remoteData = fromSupabase ?? (await fetchPublicCmsFromBackendApi());
       const allMedia = getAllMediaLibraryItems(cloudMedia);

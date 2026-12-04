@@ -19,6 +19,24 @@ export const DEFAULT_SUPABASE_BUCKET = '360';
 
 const PLACEHOLDER_RE = /^(my_|your_|replace_|change_me|todo|placeholder)/i;
 
+async function withTimeout<T>(
+  promise: PromiseLike<T>,
+  ms: number,
+  fallback: T | null = null
+): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race<T | null>([
+      Promise.resolve(promise),
+      new Promise<T | null>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function sanitizeSupabaseBucketName(rawBucket: string | undefined): string {
   const value = (rawBucket || '').trim();
   if (
@@ -340,6 +358,22 @@ async function readCmsTablesFromSupabase(
       feedbacksQuery.eq('is_active', true);
     }
 
+    const allResults = await withTimeout(
+      Promise.all([
+        supabase.from('cms_settings').select('id, settings, updated_at').eq('id', 'global').maybeSingle(),
+        supabase.from('brand_categories').select('*').order('display_order', { ascending: true }),
+        brandsQuery.order('display_order', { ascending: true }),
+        supabase.from('news_categories').select('*').order('display_order', { ascending: true }),
+        newsQuery.order('published_at', { ascending: false }),
+        clientsQuery.order('display_order', { ascending: true }),
+        feedbacksQuery.order('display_order', { ascending: true }),
+        supabase.from('page_seo').select('*'),
+      ]),
+      4500,
+      null
+    );
+    if (!allResults) return null;
+
     const [
       settingsRes,
       brandCatsRes,
@@ -349,16 +383,7 @@ async function readCmsTablesFromSupabase(
       clientsRes,
       feedbacksRes,
       seoRes,
-    ] = await Promise.all([
-      supabase.from('cms_settings').select('id, settings, updated_at').eq('id', 'global').maybeSingle(),
-      supabase.from('brand_categories').select('*').order('display_order', { ascending: true }),
-      brandsQuery.order('display_order', { ascending: true }),
-      supabase.from('news_categories').select('*').order('display_order', { ascending: true }),
-      newsQuery.order('published_at', { ascending: false }),
-      clientsQuery.order('display_order', { ascending: true }),
-      feedbacksQuery.order('display_order', { ascending: true }),
-      supabase.from('page_seo').select('*'),
-    ]);
+    ] = allResults;
 
     if (settingsRes.error && brandsRes.error && clientsRes.error) {
       return null;
@@ -830,13 +855,17 @@ export async function fetchAdminAuthBackupFromSupabase(): Promise<SupabaseAuthBa
   const client = getSupabaseAdminWriterClient();
   if (!client) return null;
   try {
-    const { data, error } = await client
-      .from('cms_settings')
-      .select('settings')
-      .eq('id', 'cms_portal_auth')
-      .maybeSingle();
-    if (error || !data?.settings || typeof data.settings !== 'object') return null;
-    return data.settings as SupabaseAuthBackupState;
+    const res = await withTimeout(
+      client
+        .from('cms_settings')
+        .select('settings')
+        .eq('id', 'cms_portal_auth')
+        .maybeSingle(),
+      2500,
+      null
+    );
+    if (!res || res.error || !res.data?.settings || typeof res.data.settings !== 'object') return null;
+    return res.data.settings as SupabaseAuthBackupState;
   } catch {
     return null;
   }
@@ -862,12 +891,16 @@ export async function fetchEnquiriesFromSupabase(): Promise<EnquiryRecord[] | nu
   const client = getSupabaseAdminWriterClient();
   if (!client) return null;
   try {
-    const { data, error } = await client
-      .from('corporate_enquiries')
-      .select('*')
-      .order('submitted_at', { ascending: false });
-    if (error || !Array.isArray(data)) return null;
-    return data.map((r) => ({
+    const res = await withTimeout(
+      client
+        .from('corporate_enquiries')
+        .select('*')
+        .order('submitted_at', { ascending: false }),
+      3500,
+      null
+    );
+    if (!res || res.error || !Array.isArray(res.data)) return null;
+    return res.data.map((r: Record<string, unknown>) => ({
       id: String(r.id),
       referenceId: String(r.reference_id || ''),
       fullName: String(r.full_name || ''),
@@ -1004,6 +1037,7 @@ export async function uploadMediaToSupabaseStorage(params: {
     if (!publicUrl) return null;
 
     const isVideo = params.mimeType.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(safeExt);
+    invalidateSupabaseMediaCache();
     return {
       id: `sb-${crypto.createHash('md5').update(storagePath).digest('hex').slice(0, 10)}`,
       name: fileName,
@@ -1018,76 +1052,76 @@ export async function uploadMediaToSupabaseStorage(params: {
   }
 }
 
-export async function listMediaFromSupabaseStorage(): Promise<MediaLibraryItem[]> {
+const MEDIA_CACHE_TTL_MS = 45_000;
+let cachedCloudMedia: MediaLibraryItem[] | null = null;
+let cachedCloudMediaAtMs = 0;
+let activeMediaListPromise: Promise<MediaLibraryItem[]> | null = null;
+
+export function invalidateSupabaseMediaCache(): void {
+  cachedCloudMedia = null;
+  cachedCloudMediaAtMs = 0;
+}
+
+export async function listMediaFromSupabaseStorage(
+  forceRefresh = false
+): Promise<MediaLibraryItem[]> {
   const adminClient = getSupabaseAdminWriterClient();
   const client = adminClient || getSupabasePublicReaderClient();
   if (!client) return [];
 
-  const configuredBucket = getResolvedSupabaseBucket();
-  const candidateBuckets = new Set<string>([
-    configuredBucket,
-    'client-logos',
-    'clients',
-    'brand-logos',
-  ]);
-
-  if (adminClient) {
-    try {
-      const { data: bucketList } = await adminClient.storage.listBuckets();
-      if (Array.isArray(bucketList)) {
-        for (const b of bucketList) {
-          if (b?.name) candidateBuckets.add(b.name);
-        }
-      }
-    } catch {
-      // Fall back to known bucket list cleanly
-    }
+  const now = Date.now();
+  if (!forceRefresh && cachedCloudMedia && now - cachedCloudMediaAtMs < MEDIA_CACHE_TTL_MS) {
+    return cachedCloudMedia;
   }
 
-  const items: MediaLibraryItem[] = [];
-  const knownFolders = [
-    '',
-    'uploads',
-    'cms-uploads',
-    'news',
-    'news-gallery',
-    'brands',
-    'brand-logos',
-    'clients',
-    'client-logos',
-    'logos',
-    'heroes',
-    'page-heroes',
-    'story',
-    'home',
-    'team',
-    'tablet-ads',
-    'social-share',
-    'general',
-  ];
+  if (activeMediaListPromise && !forceRefresh) {
+    return activeMediaListPromise;
+  }
 
-  async function scanBucket(bucket: string) {
-    const scannedFolders = new Set<string>();
+  activeMediaListPromise = (async () => {
+    const configuredBucket = getResolvedSupabaseBucket();
+    const candidateBuckets = new Set<string>();
 
-    async function scanPrefix(prefix: string) {
-      if (scannedFolders.has(prefix)) return;
-      scannedFolders.add(prefix);
+    if (adminClient) {
+      try {
+        const listRes = await withTimeout(adminClient.storage.listBuckets(), 2000, null);
+        if (Array.isArray(listRes?.data) && listRes.data.length > 0) {
+          for (const b of listRes.data) {
+            if (b?.name) candidateBuckets.add(b.name);
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    if (candidateBuckets.size === 0) {
+      candidateBuckets.add(configuredBucket);
+      if (!adminClient) {
+        candidateBuckets.add('client-logos');
+        candidateBuckets.add('brand-logos');
+      }
+    }
+
+    const items: MediaLibraryItem[] = [];
+    const mediaExtRe = /\.(png|jpg|jpeg|webp|gif|svg|mp4|webm|mov)$/i;
+
+    async function listBucketPrefix(bucket: string, prefix: string): Promise<string[]> {
+      const discoveredSubfolders: string[] = [];
       try {
         const { data, error } = await client!.storage.from(bucket).list(prefix, {
-          limit: 100,
+          limit: 200,
           sortBy: { column: 'created_at', order: 'desc' },
         });
-        if (error || !Array.isArray(data)) return;
+        if (error || !Array.isArray(data)) return discoveredSubfolders;
 
         for (const entry of data) {
           if (!entry.name || entry.name === '.emptyFolderPlaceholder') continue;
-          // Subdirectory entry in Supabase Storage has id === null
           if (entry.id === null) {
-            const sub = prefix ? `${prefix}/${entry.name}` : entry.name;
-            await scanPrefix(sub);
+            discoveredSubfolders.push(prefix ? `${prefix}/${entry.name}` : entry.name);
             continue;
           }
-          if (!/\.(png|jpg|jpeg|webp|gif|svg|mp4|webm|mov)$/i.test(entry.name)) continue;
+          if (!mediaExtRe.test(entry.name)) continue;
           const fullPath = prefix ? `${prefix}/${entry.name}` : entry.name;
           const { data: urlData } = client!.storage.from(bucket).getPublicUrl(fullPath);
           if (!urlData?.publicUrl) continue;
@@ -1112,18 +1146,44 @@ export async function listMediaFromSupabaseStorage(): Promise<MediaLibraryItem[]
       } catch {
         // Non-fatal listing failure
       }
+      return discoveredSubfolders;
     }
 
-    for (const folder of knownFolders) {
-      await scanPrefix(folder);
+    async function scanBucket(bucket: string) {
+      const level1Folders = await listBucketPrefix(bucket, '');
+      const foldersToScan =
+        level1Folders.length > 0
+          ? level1Folders
+          : !adminClient && bucket === configuredBucket
+            ? ['clients', 'client-logos', 'brands', 'brand-logos', 'logos', 'news']
+            : [];
+
+      if (foldersToScan.length === 0) return;
+
+      const level2Groups = await Promise.all(
+        foldersToScan.map((folder) => listBucketPrefix(bucket, folder))
+      );
+      const level2Folders = level2Groups.flat().slice(0, 24);
+      if (level2Folders.length > 0) {
+        await Promise.all(level2Folders.map((sub) => listBucketPrefix(bucket, sub)));
+      }
     }
-  }
 
-  for (const bucket of candidateBuckets) {
-    await scanBucket(bucket);
-  }
+    const result =
+      (await withTimeout(
+        Promise.all(Array.from(candidateBuckets).map((b) => scanBucket(b))).then(() => items),
+        3500,
+        items
+      )) ?? items;
 
-  return items;
+    cachedCloudMedia = result;
+    cachedCloudMediaAtMs = Date.now();
+    return result;
+  })().finally(() => {
+    activeMediaListPromise = null;
+  });
+
+  return activeMediaListPromise;
 }
 
 export async function deleteMediaFromSupabaseStorage(publicUrlOrPath: string): Promise<boolean> {
@@ -1147,6 +1207,7 @@ export async function deleteMediaFromSupabaseStorage(publicUrlOrPath: string): P
 
   try {
     const { error } = await client.storage.from(targetBucket).remove([storagePath]);
+    if (!error) invalidateSupabaseMediaCache();
     return !error;
   } catch {
     return false;
