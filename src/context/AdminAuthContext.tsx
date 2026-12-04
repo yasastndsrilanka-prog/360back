@@ -18,7 +18,7 @@ interface AdminAuthContextValue {
   bootstrap: AdminBootstrapPayload | null;
   login: (email: string, password: string) => Promise<void>;
   setupRootAdmin: (fullName: string, email: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   refreshBootstrap: (alsoRefreshPublic?: boolean) => Promise<void>;
 }
 
@@ -84,8 +84,8 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [refreshBootstrap]
   );
 
-  const logout = useCallback(() => {
-    void logoutAdminAccount();
+  const logout = useCallback(async () => {
+    await logoutAdminAccount();
     setUser(null);
     setBootstrap(null);
   }, []);

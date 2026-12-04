@@ -1,15 +1,21 @@
-import React, { useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { BrandApertureMark } from '../../components/BrandLoader';
 
+function resolveSafeRedirectTarget(): string {
+  if (typeof window === 'undefined') return '/overview';
+  const params = new URLSearchParams(window.location.search);
+  const fromParam = params.get('from') || '';
+  if (fromParam.startsWith('/') && !fromParam.startsWith('//') && fromParam !== '/login') {
+    return fromParam;
+  }
+  return '/overview';
+}
+
 export const AdminLoginPage: React.FC = () => {
   const { user, authStatus, isChecking, login, setupRootAdmin } = useAdminAuth();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const redirectTarget =
-    (location.state as { from?: string } | null)?.from || '/overview';
+  const redirectTarget = resolveSafeRedirectTarget();
   const publicSiteUrl =
     (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_PUBLIC_SITE_URL ||
     'https://360management.lk';
@@ -21,17 +27,27 @@ export const AdminLoginPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  if (isChecking) {
+  useEffect(() => {
+    if (authStatus?.rootEmailHint) {
+      setEmail(authStatus.rootEmailHint);
+    }
+  }, [authStatus?.rootEmailHint]);
+
+  useEffect(() => {
+    if (!isChecking && user && typeof window !== 'undefined') {
+      window.location.replace(redirectTarget);
+    }
+  }, [isChecking, user, redirectTarget]);
+
+  if (isChecking || user) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#f6f7f9]">
         <BrandApertureMark size={48} />
-        <p className="text-[13px] font-medium text-neutral-500">Checking CMS access...</p>
+        <p className="text-[13px] font-medium text-neutral-500">
+          {user ? 'Opening CMS Portal...' : 'Checking CMS access...'}
+        </p>
       </div>
     );
-  }
-
-  if (user) {
-    return <Navigate to={redirectTarget} replace />;
   }
 
   const isFirstRunSetup = Boolean(authStatus?.setupRequired);
@@ -52,7 +68,7 @@ export const AdminLoginPage: React.FC = () => {
       setSubmitting(true);
       try {
         await setupRootAdmin(fullName, email, password);
-        navigate(redirectTarget, { replace: true });
+        window.location.assign(redirectTarget);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to complete initial admin setup.');
       } finally {
@@ -64,7 +80,7 @@ export const AdminLoginPage: React.FC = () => {
     setSubmitting(true);
     try {
       await login(email, password);
-      navigate(redirectTarget, { replace: true });
+      window.location.assign(redirectTarget);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid credentials.');
     } finally {

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Trash2, Upload } from 'lucide-react';
 import { MediaPickerModal } from './MediaPickerModal';
 import { uploadAdminMediaFile } from '../../services/cmsAdminApi';
@@ -27,7 +27,12 @@ export const ImageFieldControl: React.FC<ImageFieldControlProps> = ({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [imgError, setImgError] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    setImgError(false);
+  }, [value]);
 
   const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(value || '');
 
@@ -53,14 +58,26 @@ export const ImageFieldControl: React.FC<ImageFieldControlProps> = ({
       <label className="block text-[12px] font-semibold text-neutral-700">{label}</label>
       <div className="flex flex-col sm:flex-row sm:items-center gap-3.5 rounded-xl border border-neutral-200 bg-neutral-50/70 p-3">
         <div className="w-24 h-16 shrink-0 rounded-lg border border-neutral-200 bg-white overflow-hidden flex items-center justify-center">
-          {value ? (
+          {value && !imgError ? (
             isVideo ? (
-              <video src={value} muted className="w-full h-full object-cover" />
+              <video
+                src={value}
+                muted
+                onError={() => setImgError(true)}
+                className="w-full h-full object-cover"
+              />
             ) : (
-              <img src={value} alt={label} className="w-full h-full object-contain p-1" />
+              <img
+                src={value}
+                alt={label}
+                onError={() => setImgError(true)}
+                className="w-full h-full object-contain p-1"
+              />
             )
           ) : (
-            <span className="text-[10.5px] text-neutral-400">No Media</span>
+            <span className="text-[10px] font-medium text-neutral-400 text-center px-1">
+              {imgError ? 'Preview Unavailable' : 'No Media'}
+            </span>
           )}
         </div>
 

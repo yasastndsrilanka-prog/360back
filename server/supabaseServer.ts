@@ -147,9 +147,19 @@ function getSupabasePublicReaderClient(): SupabaseClient | null {
   return cachedClient;
 }
 
-/* -------------------------------------------------------------------------- */
-/* READ-ONLY PUBLIC ROW MAPPERS                                               */
-/* -------------------------------------------------------------------------- */
+function resolveSupabaseMediaUrl(rawUrl: unknown, fallbackBucket?: string): string | undefined {
+  const val = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!val) return undefined;
+  if (/^(https?:\/\/|\/|data:)/i.test(val)) return val;
+
+  const cleanPath = val.replace(/^\/+/, '');
+  const baseUrl = getResolvedSupabaseUrl();
+  const bucket = fallbackBucket || getResolvedSupabaseBucket();
+  return `${baseUrl}/storage/v1/object/public/${bucket}/${cleanPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')}`;
+}
 
 function fromBrandRow(r: Record<string, unknown>, idx: number): CmsBrandEntity {
   const group =
@@ -196,10 +206,12 @@ function fromBrandRow(r: Record<string, unknown>, idx: number): CmsBrandEntity {
     exploreLabel,
     externalUrl,
     accentTint: String(r.accent_tint || '#E51B2A'),
-    logoLightUrl: r.logo_light_url ? String(r.logo_light_url) : undefined,
-    logoDarkUrl: r.logo_dark_url ? String(r.logo_dark_url) : undefined,
+    logoLightUrl: resolveSupabaseMediaUrl(r.logo_light_url, 'brand-logos'),
+    logoDarkUrl: resolveSupabaseMediaUrl(r.logo_dark_url, 'brand-logos'),
     bannerImage: {
-      src: String(r.banner_image_url || '/assets/images/journal-corporate-overview.jpg'),
+      src:
+        resolveSupabaseMediaUrl(r.banner_image_url) ||
+        '/assets/images/journal-corporate-overview.jpg',
       alt: String(r.banner_image_alt || `${String(r.name)} banner`),
       focalPointClass: String(r.banner_focal_point || 'object-center'),
     },
@@ -215,7 +227,7 @@ function fromNewsRow(r: Record<string, unknown>): CmsNewsArticle {
     r.seo && typeof r.seo === 'object' ? { ...(r.seo as Record<string, unknown>) } : {};
   const embeddedLogo =
     typeof rawSeo._logoUrl === 'string' && rawSeo._logoUrl.trim()
-      ? rawSeo._logoUrl.trim()
+      ? resolveSupabaseMediaUrl(rawSeo._logoUrl.trim())
       : undefined;
   const embeddedBrandIds = Array.isArray(rawSeo._brandIds)
     ? (rawSeo._brandIds as string[]).filter(Boolean)
@@ -246,7 +258,9 @@ function fromNewsRow(r: Record<string, unknown>): CmsNewsArticle {
     isSampleEntry: Boolean(r.is_sample_entry),
     isPublished: r.is_published !== false,
     coverImage: {
-      src: String(r.cover_image_url || '/assets/images/journal-corporate-overview.jpg'),
+      src:
+        resolveSupabaseMediaUrl(r.cover_image_url) ||
+        '/assets/images/journal-corporate-overview.jpg',
       alt: String(r.cover_image_alt || String(r.title)),
       focalPointClass: String(r.cover_focal_point || 'object-center'),
     },
@@ -260,13 +274,14 @@ function fromNewsRow(r: Record<string, unknown>): CmsNewsArticle {
 }
 
 function fromClientRow(r: Record<string, unknown>, idx: number): ClientEntity {
+  const rawLogo = r.logo_url ?? r.image_url ?? r.logo;
   return {
     id: String(r.id),
-    slug: String(r.slug),
+    slug: String(r.slug || r.id),
     name: String(r.name),
     subtitle: r.subtitle ? String(r.subtitle) : '',
     accentColor: String(r.accent_color || '#1c4779'),
-    logoUrl: r.logo_url ? String(r.logo_url) : undefined,
+    logoUrl: resolveSupabaseMediaUrl(rawLogo, 'client-logos'),
     websiteUrl: r.website_url ? String(r.website_url) : undefined,
     displayOrder: typeof r.display_order === 'number' ? r.display_order : idx + 1,
     isActive: r.is_active !== false,
@@ -274,6 +289,7 @@ function fromClientRow(r: Record<string, unknown>, idx: number): ClientEntity {
 }
 
 function fromFeedbackRow(r: Record<string, unknown>, idx: number): FeedbackEntity {
+  const rawAvatar = r.avatar_url ?? r.photo_url ?? r.image_url;
   return {
     id: String(r.id),
     company: String(r.company),
@@ -281,7 +297,7 @@ function fromFeedbackRow(r: Record<string, unknown>, idx: number): FeedbackEntit
     author: String(r.author),
     role: String(r.role || 'Client Partner'),
     initials: String(r.initials || 'CM'),
-    avatarUrl: r.avatar_url ? String(r.avatar_url) : undefined,
+    avatarUrl: resolveSupabaseMediaUrl(rawAvatar, 'clients'),
     displayOrder: typeof r.display_order === 'number' ? r.display_order : idx + 1,
     isActive: r.is_active !== false,
   };
@@ -296,7 +312,7 @@ function fromSeoRow(r: Record<string, unknown>): PageSeoRecord {
     metaDescription: r.meta_description ? String(r.meta_description) : '',
     ogTitle: r.og_title ? String(r.og_title) : '',
     ogDescription: r.og_description ? String(r.og_description) : '',
-    ogImageUrl: r.og_image_url ? String(r.og_image_url) : undefined,
+    ogImageUrl: resolveSupabaseMediaUrl(r.og_image_url),
     keywords: r.keywords ? String(r.keywords) : '',
     canonicalPath: r.canonical_path ? String(r.canonical_path) : String(r.route_path),
     robots: r.robots ? String(r.robots) : 'index, follow',
@@ -304,15 +320,26 @@ function fromSeoRow(r: Record<string, unknown>): PageSeoRecord {
 }
 
 /* -------------------------------------------------------------------------- */
-/* PUBLIC READ-ONLY HYDRATION & ENQUIRY SUBMISSION                            */
+/* PUBLIC & ADMIN HYDRATION & ENQUIRY SUBMISSION                              */
 /* -------------------------------------------------------------------------- */
 
-export async function fetchPublicCmsFromSupabase(): Promise<Partial<CmsPublicData> | null> {
-  const supabase = getSupabasePublicReaderClient();
-  if (!supabase) return null;
-
+async function readCmsTablesFromSupabase(
+  supabase: SupabaseClient,
+  options: { includeInactive: boolean }
+): Promise<Partial<CmsPublicData> | null> {
   try {
-    // Strictly read ONLY public website rows — NEVER query admin_users, cms_admin_auth, or corporate_enquiries.
+    const brandsQuery = supabase.from('brands').select('*');
+    const newsQuery = supabase.from('news_articles').select('*');
+    const clientsQuery = supabase.from('clients').select('*');
+    const feedbacksQuery = supabase.from('feedbacks').select('*');
+
+    if (!options.includeInactive) {
+      brandsQuery.eq('is_active', true);
+      newsQuery.eq('is_published', true);
+      clientsQuery.eq('is_active', true);
+      feedbacksQuery.eq('is_active', true);
+    }
+
     const [
       settingsRes,
       brandCatsRes,
@@ -325,15 +352,15 @@ export async function fetchPublicCmsFromSupabase(): Promise<Partial<CmsPublicDat
     ] = await Promise.all([
       supabase.from('cms_settings').select('id, settings, updated_at').eq('id', 'global').maybeSingle(),
       supabase.from('brand_categories').select('*').order('display_order', { ascending: true }),
-      supabase.from('brands').select('*').eq('is_active', true).order('display_order', { ascending: true }),
+      brandsQuery.order('display_order', { ascending: true }),
       supabase.from('news_categories').select('*').order('display_order', { ascending: true }),
-      supabase.from('news_articles').select('*').eq('is_published', true).order('published_at', { ascending: false }),
-      supabase.from('clients').select('*').eq('is_active', true).order('display_order', { ascending: true }),
-      supabase.from('feedbacks').select('*').eq('is_active', true).order('display_order', { ascending: true }),
+      newsQuery.order('published_at', { ascending: false }),
+      clientsQuery.order('display_order', { ascending: true }),
+      feedbacksQuery.order('display_order', { ascending: true }),
       supabase.from('page_seo').select('*'),
     ]);
 
-    if (settingsRes.error && brandsRes.error) {
+    if (settingsRes.error && brandsRes.error && clientsRes.error) {
       return null;
     }
 
@@ -384,6 +411,18 @@ export async function fetchPublicCmsFromSupabase(): Promise<Partial<CmsPublicDat
   } catch {
     return null;
   }
+}
+
+export async function fetchPublicCmsFromSupabase(): Promise<Partial<CmsPublicData> | null> {
+  const supabase = getSupabasePublicReaderClient();
+  if (!supabase) return null;
+  return readCmsTablesFromSupabase(supabase, { includeInactive: false });
+}
+
+export async function fetchAdminCmsFromSupabase(): Promise<Partial<CmsPublicData> | null> {
+  const supabase = getSupabaseAdminWriterClient() || getSupabasePublicReaderClient();
+  if (!supabase) return null;
+  return readCmsTablesFromSupabase(supabase, { includeInactive: true });
 }
 
 export async function fetchPublicCmsFromBackendApi(): Promise<Partial<CmsPublicData> | null> {
@@ -603,11 +642,61 @@ export async function deleteNewsFromSupabase(newsId: string): Promise<void> {
   }
 }
 
+export async function syncBrandCategoryToSupabase(category: BrandCategoryEntity): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('brand_categories').upsert({
+      id: category.id,
+      slug: category.slug,
+      label: category.label,
+      display_order: category.displayOrder,
+    });
+  } catch {
+    // Non-fatal sync
+  }
+}
+
+export async function deleteBrandCategoryFromSupabase(categoryId: string): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('brand_categories').delete().eq('id', categoryId);
+  } catch {
+    // Non-fatal sync
+  }
+}
+
+export async function syncNewsCategoryToSupabase(category: NewsCategoryEntity): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('news_categories').upsert({
+      id: category.id,
+      slug: category.slug,
+      label: category.label,
+      display_order: category.displayOrder,
+    });
+  } catch {
+    // Non-fatal sync
+  }
+}
+
+export async function deleteNewsCategoryFromSupabase(categoryId: string): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('news_categories').delete().eq('id', categoryId);
+  } catch {
+    // Non-fatal sync
+  }
+}
+
 export async function syncClientToSupabase(clientEntity: ClientEntity): Promise<void> {
   const client = getSupabaseAdminWriterClient();
   if (!client) return;
   try {
-    await client.from('clients').upsert({
+    const { error } = await client.from('clients').upsert({
       id: clientEntity.id,
       slug: clientEntity.slug,
       name: clientEntity.name,
@@ -618,6 +707,19 @@ export async function syncClientToSupabase(clientEntity: ClientEntity): Promise<
       display_order: clientEntity.displayOrder,
       is_active: clientEntity.isActive !== false,
     });
+    if (error) {
+      console.error('Supabase syncClient error:', error.message);
+    }
+  } catch {
+    // Non-fatal sync
+  }
+}
+
+export async function deleteClientFromSupabase(clientId: string): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('clients').delete().eq('id', clientId);
   } catch {
     // Non-fatal sync
   }
@@ -627,7 +729,7 @@ export async function syncFeedbackToSupabase(feedback: FeedbackEntity): Promise<
   const client = getSupabaseAdminWriterClient();
   if (!client) return;
   try {
-    await client.from('feedbacks').upsert({
+    const payload: Record<string, unknown> = {
       id: feedback.id,
       company: feedback.company,
       quote: feedback.quote,
@@ -637,7 +739,24 @@ export async function syncFeedbackToSupabase(feedback: FeedbackEntity): Promise<
       avatar_url: feedback.avatarUrl || null,
       display_order: feedback.displayOrder,
       is_active: feedback.isActive !== false,
-    });
+    };
+    const { error } = await client.from('feedbacks').upsert(payload);
+    if (error && /avatar_url/i.test(error.message || '')) {
+      delete payload.avatar_url;
+      await client.from('feedbacks').upsert(payload);
+    } else if (error) {
+      console.error('Supabase syncFeedback error:', error.message);
+    }
+  } catch {
+    // Non-fatal sync
+  }
+}
+
+export async function deleteFeedbackFromSupabase(feedbackId: string): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('feedbacks').delete().eq('id', feedbackId);
   } catch {
     // Non-fatal sync
   }
@@ -647,7 +766,7 @@ export async function syncSeoToSupabase(seo: PageSeoRecord): Promise<void> {
   const client = getSupabaseAdminWriterClient();
   if (!client) return;
   try {
-    await client.from('page_seo').upsert({
+    const { error } = await client.from('page_seo').upsert({
       id: seo.id,
       route_path: seo.routePath,
       page_label: seo.pageLabel,
@@ -660,8 +779,82 @@ export async function syncSeoToSupabase(seo: PageSeoRecord): Promise<void> {
       canonical_path: seo.canonicalPath || seo.routePath,
       robots: seo.robots || 'index, follow',
     });
+    if (error) {
+      console.error('Supabase syncSeo error:', error.message);
+    }
   } catch {
     // Non-fatal sync
+  }
+}
+
+export async function deleteSeoFromSupabase(seoId: string): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('page_seo').delete().eq('id', seoId);
+  } catch {
+    // Non-fatal sync
+  }
+}
+
+export async function deleteEnquiryFromSupabase(enquiryId: string): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('corporate_enquiries').delete().eq('id', enquiryId);
+  } catch {
+    // Non-fatal sync
+  }
+}
+
+export interface SupabaseAuthBackupState {
+  rootAdminHash?: {
+    email: string;
+    fullName: string;
+    passwordHash: string;
+    claimedAtIso: string;
+  };
+  users?: Array<{
+    id: string;
+    fullName: string;
+    email: string;
+    role: 'super_admin' | 'editor' | 'viewer';
+    isActive: boolean;
+    isRootAdmin?: boolean;
+    createdAtIso: string;
+    passwordHash: string;
+  }>;
+}
+
+export async function fetchAdminAuthBackupFromSupabase(): Promise<SupabaseAuthBackupState | null> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('cms_settings')
+      .select('settings')
+      .eq('id', 'cms_portal_auth')
+      .maybeSingle();
+    if (error || !data?.settings || typeof data.settings !== 'object') return null;
+    return data.settings as SupabaseAuthBackupState;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncAdminAuthBackupToSupabase(
+  authState: SupabaseAuthBackupState
+): Promise<void> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return;
+  try {
+    await client.from('cms_settings').upsert({
+      id: 'cms_portal_auth',
+      settings: authState,
+      updated_at: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal backup sync
   }
 }
 
@@ -826,10 +1019,31 @@ export async function uploadMediaToSupabaseStorage(params: {
 }
 
 export async function listMediaFromSupabaseStorage(): Promise<MediaLibraryItem[]> {
-  const client = getSupabaseAdminWriterClient() || getSupabasePublicReaderClient();
+  const adminClient = getSupabaseAdminWriterClient();
+  const client = adminClient || getSupabasePublicReaderClient();
   if (!client) return [];
 
-  const bucket = getResolvedSupabaseBucket();
+  const configuredBucket = getResolvedSupabaseBucket();
+  const candidateBuckets = new Set<string>([
+    configuredBucket,
+    'client-logos',
+    'clients',
+    'brand-logos',
+  ]);
+
+  if (adminClient) {
+    try {
+      const { data: bucketList } = await adminClient.storage.listBuckets();
+      if (Array.isArray(bucketList)) {
+        for (const b of bucketList) {
+          if (b?.name) candidateBuckets.add(b.name);
+        }
+      }
+    } catch {
+      // Fall back to known bucket list cleanly
+    }
+  }
+
   const items: MediaLibraryItem[] = [];
   const knownFolders = [
     '',
@@ -839,54 +1053,74 @@ export async function listMediaFromSupabaseStorage(): Promise<MediaLibraryItem[]
     'news-gallery',
     'brands',
     'brand-logos',
+    'clients',
+    'client-logos',
+    'logos',
+    'heroes',
+    'page-heroes',
+    'story',
+    'home',
+    'team',
+    'tablet-ads',
     'social-share',
     'general',
-    'client-logos',
   ];
 
-  const scannedFolders = new Set<string>();
+  async function scanBucket(bucket: string) {
+    const scannedFolders = new Set<string>();
 
-  async function scanPrefix(prefix: string) {
-    if (scannedFolders.has(prefix)) return;
-    scannedFolders.add(prefix);
-    try {
-      const { data, error } = await client!.storage.from(bucket).list(prefix, {
-        limit: 100,
-        sortBy: { column: 'created_at', order: 'desc' },
-      });
-      if (error || !Array.isArray(data)) return;
-
-      for (const entry of data) {
-        if (!entry.name || entry.name === '.emptyFolderPlaceholder') continue;
-        // Subdirectory entry in Supabase Storage has id === null
-        if (entry.id === null) {
-          const sub = prefix ? `${prefix}/${entry.name}` : entry.name;
-          await scanPrefix(sub);
-          continue;
-        }
-        if (!/\.(png|jpg|jpeg|webp|gif|svg|mp4|webm|mov)$/i.test(entry.name)) continue;
-        const fullPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-        const { data: urlData } = client!.storage.from(bucket).getPublicUrl(fullPath);
-        if (!urlData?.publicUrl) continue;
-        const isVideo = /\.(mp4|webm|mov)$/i.test(entry.name);
-        const meta = (entry.metadata || {}) as { size?: number };
-        items.push({
-          id: `sb-${crypto.createHash('md5').update(fullPath).digest('hex').slice(0, 10)}`,
-          name: entry.name,
-          url: urlData.publicUrl,
-          folder: prefix || 'supabase-root',
-          mediaType: isVideo ? 'video' : 'image',
-          sizeBytes: typeof meta.size === 'number' ? meta.size : 0,
-          uploadedAtIso: entry.created_at || entry.updated_at || new Date().toISOString(),
+    async function scanPrefix(prefix: string) {
+      if (scannedFolders.has(prefix)) return;
+      scannedFolders.add(prefix);
+      try {
+        const { data, error } = await client!.storage.from(bucket).list(prefix, {
+          limit: 100,
+          sortBy: { column: 'created_at', order: 'desc' },
         });
+        if (error || !Array.isArray(data)) return;
+
+        for (const entry of data) {
+          if (!entry.name || entry.name === '.emptyFolderPlaceholder') continue;
+          // Subdirectory entry in Supabase Storage has id === null
+          if (entry.id === null) {
+            const sub = prefix ? `${prefix}/${entry.name}` : entry.name;
+            await scanPrefix(sub);
+            continue;
+          }
+          if (!/\.(png|jpg|jpeg|webp|gif|svg|mp4|webm|mov)$/i.test(entry.name)) continue;
+          const fullPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+          const { data: urlData } = client!.storage.from(bucket).getPublicUrl(fullPath);
+          if (!urlData?.publicUrl) continue;
+          const isVideo = /\.(mp4|webm|mov)$/i.test(entry.name);
+          const meta = (entry.metadata || {}) as { size?: number };
+          const folderLabel =
+            bucket !== configuredBucket
+              ? prefix
+                ? `${bucket}/${prefix}`
+                : bucket
+              : prefix || 'supabase-root';
+          items.push({
+            id: `sb-${crypto.createHash('md5').update(`${bucket}/${fullPath}`).digest('hex').slice(0, 10)}`,
+            name: entry.name,
+            url: urlData.publicUrl,
+            folder: folderLabel,
+            mediaType: isVideo ? 'video' : 'image',
+            sizeBytes: typeof meta.size === 'number' ? meta.size : 0,
+            uploadedAtIso: entry.created_at || entry.updated_at || new Date().toISOString(),
+          });
+        }
+      } catch {
+        // Non-fatal listing failure
       }
-    } catch {
-      // Non-fatal listing failure
+    }
+
+    for (const folder of knownFolders) {
+      await scanPrefix(folder);
     }
   }
 
-  for (const folder of knownFolders) {
-    await scanPrefix(folder);
+  for (const bucket of candidateBuckets) {
+    await scanBucket(bucket);
   }
 
   return items;
@@ -896,18 +1130,23 @@ export async function deleteMediaFromSupabaseStorage(publicUrlOrPath: string): P
   const client = getSupabaseAdminWriterClient();
   if (!client) return false;
 
-  const bucket = getResolvedSupabaseBucket();
-  const marker = `/storage/v1/object/public/${bucket}/`;
+  let targetBucket = getResolvedSupabaseBucket();
   let storagePath = publicUrlOrPath;
+  const marker = '/storage/v1/object/public/';
   const idx = publicUrlOrPath.indexOf(marker);
   if (idx >= 0) {
-    storagePath = decodeURIComponent(publicUrlOrPath.slice(idx + marker.length));
+    const rest = publicUrlOrPath.slice(idx + marker.length);
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx > 0) {
+      targetBucket = decodeURIComponent(rest.slice(0, slashIdx));
+      storagePath = decodeURIComponent(rest.slice(slashIdx + 1));
+    }
   } else if (/^https?:\/\//i.test(publicUrlOrPath)) {
     return false;
   }
 
   try {
-    const { error } = await client.storage.from(bucket).remove([storagePath]);
+    const { error } = await client.storage.from(targetBucket).remove([storagePath]);
     return !error;
   } catch {
     return false;

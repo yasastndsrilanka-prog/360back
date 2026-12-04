@@ -39,6 +39,15 @@ const DEFAULT_UPLOAD_SUBFOLDERS = [
   'news-gallery',
   'brands',
   'brand-logos',
+  'clients',
+  'client-logos',
+  'logos',
+  'heroes',
+  'page-heroes',
+  'story',
+  'home',
+  'team',
+  'tablet-ads',
   'cms-uploads',
   'social-share',
   'general',
@@ -176,11 +185,6 @@ function listBundledAssets(): MediaLibraryItem[] {
       prefix: '/assets/logo',
       folderLabel: 'Brand Logos',
     },
-    {
-      dir: path.resolve(process.cwd(), 'public', 'assets', 'aistudio'),
-      prefix: '/assets/aistudio',
-      folderLabel: 'News & Editorial',
-    },
   ];
 
   const items: MediaLibraryItem[] = [];
@@ -265,12 +269,17 @@ export function loadPersistedRuntimeState(): PersistedRuntimeState {
   return memoryState;
 }
 
-export function savePersistedRuntimeState(next: PersistedRuntimeState): PersistedRuntimeState {
+export function savePersistedRuntimeState(
+  next: PersistedRuntimeState,
+  options?: { bumpCmsTimestamp?: boolean }
+): PersistedRuntimeState {
   memoryState = {
     ...next,
     cms: {
       ...next.cms,
-      updatedAtIso: new Date().toISOString(),
+      updatedAtIso: options?.bumpCmsTimestamp
+        ? new Date().toISOString()
+        : next.cms.updatedAtIso,
     },
   };
 

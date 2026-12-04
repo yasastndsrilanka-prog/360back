@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import {
+  ensureAdminCmsLoaded,
   ensurePublicCmsLoaded,
   getFullCmsState,
   getPublicCmsPayload,
@@ -17,6 +18,7 @@ import {
   isProjectUploadsWritable,
   loadPersistedRuntimeState,
   recordMediaLibraryItem,
+  savePersistedRuntimeState,
   saveUploadedFileLocally,
 } from './cmsPersistence';
 import {
@@ -32,17 +34,27 @@ import {
 } from './adminAuth';
 import { generateEnquiriesExcelBuffer } from './excelExport';
 import {
+  deleteBrandCategoryFromSupabase,
   deleteBrandFromSupabase,
+  deleteClientFromSupabase,
+  deleteEnquiryFromSupabase,
+  deleteFeedbackFromSupabase,
   deleteMediaFromSupabaseStorage,
+  deleteNewsCategoryFromSupabase,
   deleteNewsFromSupabase,
+  deleteSeoFromSupabase,
+  fetchAdminAuthBackupFromSupabase,
   fetchEnquiriesFromSupabase,
   forwardPublicEnquiryToBackendApi,
   getSupabaseConnectionSummary,
   insertPublicEnquiryToSupabase,
   listMediaFromSupabaseStorage,
+  syncAdminAuthBackupToSupabase,
+  syncBrandCategoryToSupabase,
   syncBrandToSupabase,
   syncClientToSupabase,
   syncFeedbackToSupabase,
+  syncNewsCategoryToSupabase,
   syncNewsToSupabase,
   syncSeoToSupabase,
   syncSettingsToSupabase,
@@ -139,6 +151,32 @@ function sanitizeUserAccount(user: CmsUserAccount): CmsUserAccount {
     isRootAdmin: user.isRootAdmin,
     createdAtIso: user.createdAtIso,
   };
+}
+
+let authBackupHydrated = false;
+async function ensureAuthBackupHydrated(): Promise<void> {
+  if (authBackupHydrated) return;
+  authBackupHydrated = true;
+  const state = loadPersistedRuntimeState();
+  if (state.rootAdminHash && state.users.length > 0) return;
+
+  const remoteAuth = await fetchAdminAuthBackupFromSupabase();
+  if (!remoteAuth) return;
+
+  const nextRoot = state.rootAdminHash || remoteAuth.rootAdminHash;
+  const nextUsers =
+    state.users.length > 0
+      ? state.users
+      : Array.isArray(remoteAuth.users)
+        ? remoteAuth.users
+        : [];
+  if (nextRoot !== state.rootAdminHash || nextUsers.length !== state.users.length) {
+    savePersistedRuntimeState({
+      ...state,
+      rootAdminHash: nextRoot,
+      users: nextUsers,
+    });
+  }
 }
 
 export function createApiApp(): express.Express {
@@ -454,7 +492,8 @@ ${xmlRows}
   /* CMS ADMIN AUTHENTICATION                                                 */
   /* ------------------------------------------------------------------------ */
 
-  app.get('/api/admin/auth/status', (_req, res) => {
+  app.get('/api/admin/auth/status', async (_req, res) => {
+    await ensureAuthBackupHydrated();
     const envCfg = getEnvAdminConfig();
     const state = loadPersistedRuntimeState();
     const setupRequired = !envCfg && !state.rootAdminHash;
@@ -466,7 +505,8 @@ ${xmlRows}
     });
   });
 
-  app.post('/api/admin/auth/setup', (req, res) => {
+  app.post('/api/admin/auth/setup', async (req, res) => {
+    await ensureAuthBackupHydrated();
     const envCfg = getEnvAdminConfig();
     const state = loadPersistedRuntimeState();
     if (envCfg || state.rootAdminHash) {
@@ -491,6 +531,11 @@ ${xmlRows}
     }
 
     const admin = claimRootAdminPassword({ email, fullName, password });
+    const updatedState = loadPersistedRuntimeState();
+    await syncAdminAuthBackupToSupabase({
+      rootAdminHash: updatedState.rootAdminHash,
+      users: updatedState.users,
+    });
     const token = signAdminToken({
       sub: admin.id,
       email: admin.email,
@@ -506,12 +551,14 @@ ${xmlRows}
     });
   });
 
-  app.post('/api/admin/auth/login', (req, res) => {
+  app.post('/api/admin/auth/login', async (req, res) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     if (!checkLoginRateLimit(ip)) {
       res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
       return;
     }
+
+    await ensureAuthBackupHydrated();
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const email = String(body.email || '').trim().toLowerCase();
@@ -626,7 +673,8 @@ ${xmlRows}
   /* ------------------------------------------------------------------------ */
 
   app.get('/api/admin/bootstrap', requireAdminAuth(), async (_req, res) => {
-    const fullCms = getFullCmsState();
+    await ensureAuthBackupHydrated();
+    const { cms: fullCms, cloudMedia } = await ensureAdminCmsLoaded(true);
     const state = loadPersistedRuntimeState();
     const supabaseEnquiries = await fetchEnquiriesFromSupabase();
 
@@ -651,7 +699,6 @@ ${xmlRows}
     };
 
     const supabaseStatus = getSupabaseConnectionSummary();
-    const supabaseMedia = await listMediaFromSupabaseStorage();
     const storageMode = supabaseStatus.writeConfigured
       ? 'supabase-cloud'
       : isProjectUploadsWritable()
@@ -662,7 +709,7 @@ ${xmlRows}
     res.json({
       cms: fullCms,
       enquiries: mergedEnquiries,
-      media: getAllMediaLibraryItems(supabaseMedia),
+      media: getAllMediaLibraryItems(cloudMedia),
       users: [rootAdminEntry, ...state.users.map(sanitizeUserAccount)],
       storageMode,
       supabaseStatus,
@@ -675,55 +722,58 @@ ${xmlRows}
     async (req, res) => {
       const incoming = (req.body ?? {}) as Partial<SiteSettings>;
       let updatedSettings!: SiteSettings;
-      updatePersistedCmsState((curr) => {
-        const merged = getFullCmsState().settings;
-        updatedSettings = {
-          ...merged,
-          ...incoming,
-          company: { ...merged.company, ...(incoming.company ?? {}) },
-          branding: { ...merged.branding, ...(incoming.branding ?? {}) },
-          seoIntegration: {
-            ...merged.seoIntegration,
-            ...(incoming.seoIntegration ?? {}),
-          },
-          brandTabletShowcase: {
-            ...merged.brandTabletShowcase,
-            ...(incoming.brandTabletShowcase ?? {}),
-            ads: Array.isArray(incoming.brandTabletShowcase?.ads)
-              ? incoming.brandTabletShowcase.ads
-              : merged.brandTabletShowcase.ads,
-          },
-          homeHero: { ...merged.homeHero, ...(incoming.homeHero ?? {}) },
-          watchStory: { ...merged.watchStory, ...(incoming.watchStory ?? {}) },
-          whoWeAre: { ...merged.whoWeAre, ...(incoming.whoWeAre ?? {}) },
-          ecosystemSection: {
-            ...merged.ecosystemSection,
-            ...(incoming.ecosystemSection ?? {}),
-          },
-          whyChooseUs: { ...merged.whyChooseUs, ...(incoming.whyChooseUs ?? {}) },
-          workflowSection: { ...merged.workflowSection, ...(incoming.workflowSection ?? {}) },
-          clientsSection: { ...merged.clientsSection, ...(incoming.clientsSection ?? {}) },
-          feedbacksSection: { ...merged.feedbacksSection, ...(incoming.feedbacksSection ?? {}) },
-          enquiryForm: { ...merged.enquiryForm, ...(incoming.enquiryForm ?? {}) },
-          whatsapp: { ...merged.whatsapp, ...(incoming.whatsapp ?? {}) },
-          socials: Array.isArray(incoming.socials) ? incoming.socials : merged.socials,
-          pageHeroes: {
-            news: { ...merged.pageHeroes.news, ...(incoming.pageHeroes?.news ?? {}) },
-            brands: { ...merged.pageHeroes.brands, ...(incoming.pageHeroes?.brands ?? {}) },
-            about: { ...merged.pageHeroes.about, ...(incoming.pageHeroes?.about ?? {}) },
-            contact: { ...merged.pageHeroes.contact, ...(incoming.pageHeroes?.contact ?? {}) },
-            clients: { ...merged.pageHeroes.clients, ...(incoming.pageHeroes?.clients ?? {}) },
-          },
-          aboutPage: { ...merged.aboutPage, ...(incoming.aboutPage ?? {}) },
-        };
-        return {
-          ...curr,
-          cms: {
-            ...curr.cms,
-            settings: updatedSettings,
-          },
-        };
-      });
+      updatePersistedCmsState(
+        (curr) => {
+          const merged = getFullCmsState().settings;
+          updatedSettings = {
+            ...merged,
+            ...incoming,
+            company: { ...merged.company, ...(incoming.company ?? {}) },
+            branding: { ...merged.branding, ...(incoming.branding ?? {}) },
+            seoIntegration: {
+              ...merged.seoIntegration,
+              ...(incoming.seoIntegration ?? {}),
+            },
+            brandTabletShowcase: {
+              ...merged.brandTabletShowcase,
+              ...(incoming.brandTabletShowcase ?? {}),
+              ads: Array.isArray(incoming.brandTabletShowcase?.ads)
+                ? incoming.brandTabletShowcase.ads
+                : merged.brandTabletShowcase.ads,
+            },
+            homeHero: { ...merged.homeHero, ...(incoming.homeHero ?? {}) },
+            watchStory: { ...merged.watchStory, ...(incoming.watchStory ?? {}) },
+            whoWeAre: { ...merged.whoWeAre, ...(incoming.whoWeAre ?? {}) },
+            ecosystemSection: {
+              ...merged.ecosystemSection,
+              ...(incoming.ecosystemSection ?? {}),
+            },
+            whyChooseUs: { ...merged.whyChooseUs, ...(incoming.whyChooseUs ?? {}) },
+            workflowSection: { ...merged.workflowSection, ...(incoming.workflowSection ?? {}) },
+            clientsSection: { ...merged.clientsSection, ...(incoming.clientsSection ?? {}) },
+            feedbacksSection: { ...merged.feedbacksSection, ...(incoming.feedbacksSection ?? {}) },
+            enquiryForm: { ...merged.enquiryForm, ...(incoming.enquiryForm ?? {}) },
+            whatsapp: { ...merged.whatsapp, ...(incoming.whatsapp ?? {}) },
+            socials: Array.isArray(incoming.socials) ? incoming.socials : merged.socials,
+            pageHeroes: {
+              news: { ...merged.pageHeroes.news, ...(incoming.pageHeroes?.news ?? {}) },
+              brands: { ...merged.pageHeroes.brands, ...(incoming.pageHeroes?.brands ?? {}) },
+              about: { ...merged.pageHeroes.about, ...(incoming.pageHeroes?.about ?? {}) },
+              contact: { ...merged.pageHeroes.contact, ...(incoming.pageHeroes?.contact ?? {}) },
+              clients: { ...merged.pageHeroes.clients, ...(incoming.pageHeroes?.clients ?? {}) },
+            },
+            aboutPage: { ...merged.aboutPage, ...(incoming.aboutPage ?? {}) },
+          };
+          return {
+            ...curr,
+            cms: {
+              ...curr.cms,
+              settings: updatedSettings,
+            },
+          };
+        },
+        { bumpCmsTimestamp: true }
+      );
 
       await syncSettingsToSupabase(updatedSettings);
       res.json({ settings: updatedSettings });
@@ -735,7 +785,7 @@ ${xmlRows}
   app.post(
     '/api/admin/brand-categories',
     requireAdminAuth(['super_admin', 'editor']),
-    (req, res) => {
+    async (req, res) => {
       const body = (req.body ?? {}) as Partial<BrandCategoryEntity>;
       const label = String(body.label || '').trim().slice(0, 60);
       if (!label) {
@@ -753,17 +803,21 @@ ${xmlRows}
             : getFullCmsState().brandCategories.length + 1,
       };
 
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          brandCategories: [
-            ...curr.cms.brandCategories.filter((c) => c.id !== category.id),
-            category,
-          ].sort((a, b) => a.displayOrder - b.displayOrder),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            brandCategories: [
+              ...curr.cms.brandCategories.filter((c) => c.id !== category.id),
+              category,
+            ].sort((a, b) => a.displayOrder - b.displayOrder),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
 
+      await syncBrandCategoryToSupabase(category);
       res.status(201).json({ category });
     }
   );
@@ -771,15 +825,19 @@ ${xmlRows}
   app.delete(
     '/api/admin/brand-categories/:id',
     requireAdminAuth(['super_admin', 'editor']),
-    (req, res) => {
+    async (req, res) => {
       const id = String(req.params.id);
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          brandCategories: curr.cms.brandCategories.filter((c) => c.id !== id),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            brandCategories: curr.cms.brandCategories.filter((c) => c.id !== id),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
+      await deleteBrandCategoryFromSupabase(id);
       res.json({ deleted: true });
     }
   );
@@ -836,15 +894,18 @@ ${xmlRows}
       isActive: body.isActive !== false,
     };
 
-    updatePersistedCmsState((curr) => ({
-      ...curr,
-      cms: {
-        ...curr.cms,
-        brands: [...curr.cms.brands.filter((b) => b.id !== saved.id), saved].sort(
-          (a, b) => a.displayOrder - b.displayOrder
-        ),
-      },
-    }));
+    updatePersistedCmsState(
+      (curr) => ({
+        ...curr,
+        cms: {
+          ...curr.cms,
+          brands: [...curr.cms.brands.filter((b) => b.id !== saved.id), saved].sort(
+            (a, b) => a.displayOrder - b.displayOrder
+          ),
+        },
+      }),
+      { bumpCmsTimestamp: true }
+    );
 
     await syncBrandToSupabase(saved);
     res.status(201).json({ brand: saved });
@@ -855,13 +916,16 @@ ${xmlRows}
     requireAdminAuth(['super_admin', 'editor']),
     async (req, res) => {
       const id = String(req.params.id);
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          brands: curr.cms.brands.filter((b) => b.id !== id),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            brands: curr.cms.brands.filter((b) => b.id !== id),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
       await deleteBrandFromSupabase(id);
       res.json({ deleted: true });
     }
@@ -872,7 +936,7 @@ ${xmlRows}
   app.post(
     '/api/admin/news-categories',
     requireAdminAuth(['super_admin', 'editor']),
-    (req, res) => {
+    async (req, res) => {
       const body = (req.body ?? {}) as Partial<NewsCategoryEntity>;
       const label = String(body.label || '').trim().slice(0, 60);
       if (!label) {
@@ -890,17 +954,21 @@ ${xmlRows}
             : getFullCmsState().newsCategories.length + 1,
       };
 
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          newsCategories: [
-            ...curr.cms.newsCategories.filter((c) => c.id !== category.id),
-            category,
-          ].sort((a, b) => a.displayOrder - b.displayOrder),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            newsCategories: [
+              ...curr.cms.newsCategories.filter((c) => c.id !== category.id),
+              category,
+            ].sort((a, b) => a.displayOrder - b.displayOrder),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
 
+      await syncNewsCategoryToSupabase(category);
       res.status(201).json({ category });
     }
   );
@@ -908,15 +976,19 @@ ${xmlRows}
   app.delete(
     '/api/admin/news-categories/:id',
     requireAdminAuth(['super_admin', 'editor']),
-    (req, res) => {
+    async (req, res) => {
       const id = String(req.params.id);
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          newsCategories: curr.cms.newsCategories.filter((c) => c.id !== id),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            newsCategories: curr.cms.newsCategories.filter((c) => c.id !== id),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
+      await deleteNewsCategoryFromSupabase(id);
       res.json({ deleted: true });
     }
   );
@@ -986,15 +1058,18 @@ ${xmlRows}
       seo: body.seo ?? {},
     };
 
-    updatePersistedCmsState((curr) => ({
-      ...curr,
-      cms: {
-        ...curr.cms,
-        news: [saved, ...curr.cms.news.filter((n) => n.id !== saved.id)].sort((a, b) =>
-          b.publishedAt.localeCompare(a.publishedAt)
-        ),
-      },
-    }));
+    updatePersistedCmsState(
+      (curr) => ({
+        ...curr,
+        cms: {
+          ...curr.cms,
+          news: [saved, ...curr.cms.news.filter((n) => n.id !== saved.id)].sort((a, b) =>
+            b.publishedAt.localeCompare(a.publishedAt)
+          ),
+        },
+      }),
+      { bumpCmsTimestamp: true }
+    );
 
     await syncNewsToSupabase(saved);
     res.status(201).json({ article: saved });
@@ -1005,13 +1080,16 @@ ${xmlRows}
     requireAdminAuth(['super_admin', 'editor']),
     async (req, res) => {
       const id = String(req.params.id);
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          news: curr.cms.news.filter((n) => n.id !== id),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            news: curr.cms.news.filter((n) => n.id !== id),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
       await deleteNewsFromSupabase(id);
       res.json({ deleted: true });
     }
@@ -1042,30 +1120,41 @@ ${xmlRows}
       isActive: body.isActive !== false,
     };
 
-    updatePersistedCmsState((curr) => ({
-      ...curr,
-      cms: {
-        ...curr.cms,
-        clients: [...curr.cms.clients.filter((c) => c.id !== saved.id), saved].sort(
-          (a, b) => a.displayOrder - b.displayOrder
-        ),
-      },
-    }));
+    updatePersistedCmsState(
+      (curr) => ({
+        ...curr,
+        cms: {
+          ...curr.cms,
+          clients: [...curr.cms.clients.filter((c) => c.id !== saved.id), saved].sort(
+            (a, b) => a.displayOrder - b.displayOrder
+          ),
+        },
+      }),
+      { bumpCmsTimestamp: true }
+    );
     await syncClientToSupabase(saved);
     res.status(201).json({ client: saved });
   });
 
-  app.delete('/api/admin/clients/:id', requireAdminAuth(['super_admin', 'editor']), (req, res) => {
-    const id = String(req.params.id);
-    updatePersistedCmsState((curr) => ({
-      ...curr,
-      cms: {
-        ...curr.cms,
-        clients: curr.cms.clients.filter((c) => c.id !== id),
-      },
-    }));
-    res.json({ deleted: true });
-  });
+  app.delete(
+    '/api/admin/clients/:id',
+    requireAdminAuth(['super_admin', 'editor']),
+    async (req, res) => {
+      const id = String(req.params.id);
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            clients: curr.cms.clients.filter((c) => c.id !== id),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
+      await deleteClientFromSupabase(id);
+      res.json({ deleted: true });
+    }
+  );
 
   app.post(
     '/api/admin/feedbacks',
@@ -1102,15 +1191,18 @@ ${xmlRows}
         isActive: body.isActive !== false,
       };
 
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          feedbacks: [...curr.cms.feedbacks.filter((f) => f.id !== saved.id), saved].sort(
-            (a, b) => a.displayOrder - b.displayOrder
-          ),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            feedbacks: [...curr.cms.feedbacks.filter((f) => f.id !== saved.id), saved].sort(
+              (a, b) => a.displayOrder - b.displayOrder
+            ),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
       await syncFeedbackToSupabase(saved);
       res.status(201).json({ feedback: saved });
     }
@@ -1119,15 +1211,19 @@ ${xmlRows}
   app.delete(
     '/api/admin/feedbacks/:id',
     requireAdminAuth(['super_admin', 'editor']),
-    (req, res) => {
+    async (req, res) => {
       const id = String(req.params.id);
-      updatePersistedCmsState((curr) => ({
-        ...curr,
-        cms: {
-          ...curr.cms,
-          feedbacks: curr.cms.feedbacks.filter((f) => f.id !== id),
-        },
-      }));
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            feedbacks: curr.cms.feedbacks.filter((f) => f.id !== id),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
+      await deleteFeedbackFromSupabase(id);
       res.json({ deleted: true });
     }
   );
@@ -1151,28 +1247,39 @@ ${xmlRows}
       robots: String(body.robots || 'index, follow'),
     };
 
-    updatePersistedCmsState((curr) => ({
-      ...curr,
-      cms: {
-        ...curr.cms,
-        pageSeo: [...curr.cms.pageSeo.filter((p) => p.id !== saved.id && p.routePath !== saved.routePath), saved],
-      },
-    }));
+    updatePersistedCmsState(
+      (curr) => ({
+        ...curr,
+        cms: {
+          ...curr.cms,
+          pageSeo: [...curr.cms.pageSeo.filter((p) => p.id !== saved.id && p.routePath !== saved.routePath), saved],
+        },
+      }),
+      { bumpCmsTimestamp: true }
+    );
     await syncSeoToSupabase(saved);
     res.status(201).json({ seo: saved });
   });
 
-  app.delete('/api/admin/seo/:id', requireAdminAuth(['super_admin', 'editor']), (req, res) => {
-    const id = String(req.params.id);
-    updatePersistedCmsState((curr) => ({
-      ...curr,
-      cms: {
-        ...curr.cms,
-        pageSeo: curr.cms.pageSeo.filter((p) => p.id !== id),
-      },
-    }));
-    res.json({ deleted: true });
-  });
+  app.delete(
+    '/api/admin/seo/:id',
+    requireAdminAuth(['super_admin', 'editor']),
+    async (req, res) => {
+      const id = String(req.params.id);
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: {
+            ...curr.cms,
+            pageSeo: curr.cms.pageSeo.filter((p) => p.id !== id),
+          },
+        }),
+        { bumpCmsTimestamp: true }
+      );
+      await deleteSeoFromSupabase(id);
+      res.json({ deleted: true });
+    }
+  );
 
   /* --------------------------- ENQUIRIES INBOX ---------------------------- */
 
@@ -1243,12 +1350,13 @@ ${xmlRows}
   app.delete(
     '/api/admin/enquiries/:id',
     requireAdminAuth(['super_admin', 'editor']),
-    (req, res) => {
+    async (req, res) => {
       const id = String(req.params.id);
       updatePersistedCmsState((curr) => ({
         ...curr,
         enquiries: curr.enquiries.filter((e) => e.id !== id),
       }));
+      await deleteEnquiryFromSupabase(id);
       res.json({ deleted: true });
     }
   );
@@ -1327,7 +1435,8 @@ ${xmlRows}
 
   /* ------------------------------ CMS USERS ------------------------------- */
 
-  app.get('/api/admin/users', requireAdminAuth(), (_req, res) => {
+  app.get('/api/admin/users', requireAdminAuth(), async (_req, res) => {
+    await ensureAuthBackupHydrated();
     const state = loadPersistedRuntimeState();
     const envCfg = getEnvAdminConfig();
     const rootAdminEntry: CmsUserAccount = {
@@ -1342,7 +1451,8 @@ ${xmlRows}
     res.json({ users: [rootAdminEntry, ...state.users.map(sanitizeUserAccount)] });
   });
 
-  app.post('/api/admin/users', requireAdminAuth(['super_admin']), (req, res) => {
+  app.post('/api/admin/users', requireAdminAuth(['super_admin']), async (req, res) => {
+    await ensureAuthBackupHydrated();
     const body = (req.body ?? {}) as Record<string, unknown>;
     const fullName = String(body.fullName || '').trim().slice(0, 80);
     const email = String(body.email || '').trim().toLowerCase().slice(0, 140);
@@ -1387,15 +1497,20 @@ ${xmlRows}
       passwordHash: hashPassword(password),
     };
 
-    updatePersistedCmsState((curr) => ({
+    const nextState = updatePersistedCmsState((curr) => ({
       ...curr,
       users: [...curr.users, created],
     }));
+    await syncAdminAuthBackupToSupabase({
+      rootAdminHash: nextState.rootAdminHash,
+      users: nextState.users,
+    });
 
     res.status(201).json({ user: sanitizeUserAccount(created) });
   });
 
-  app.patch('/api/admin/users/:id', requireAdminAuth(['super_admin']), (req, res) => {
+  app.patch('/api/admin/users/:id', requireAdminAuth(['super_admin']), async (req, res) => {
+    await ensureAuthBackupHydrated();
     const id = String(req.params.id);
     if (id === 'root-admin') {
       res.status(400).json({ error: 'Root Administrator role is protected.' });
@@ -1410,7 +1525,7 @@ ${xmlRows}
     };
 
     let updated: CmsUserAccount | null = null;
-    updatePersistedCmsState((curr) => ({
+    const nextState = updatePersistedCmsState((curr) => ({
       ...curr,
       users: curr.users.map((u) => {
         if (u.id !== id) return u;
@@ -1433,19 +1548,28 @@ ${xmlRows}
       res.status(404).json({ error: 'CMS user not found.' });
       return;
     }
+    await syncAdminAuthBackupToSupabase({
+      rootAdminHash: nextState.rootAdminHash,
+      users: nextState.users,
+    });
     res.json({ user: updated });
   });
 
-  app.delete('/api/admin/users/:id', requireAdminAuth(['super_admin']), (req, res) => {
+  app.delete('/api/admin/users/:id', requireAdminAuth(['super_admin']), async (req, res) => {
+    await ensureAuthBackupHydrated();
     const id = String(req.params.id);
     if (id === 'root-admin') {
       res.status(400).json({ error: 'Root Administrator cannot be deleted.' });
       return;
     }
-    updatePersistedCmsState((curr) => ({
+    const nextState = updatePersistedCmsState((curr) => ({
       ...curr,
       users: curr.users.filter((u) => u.id !== id),
     }));
+    await syncAdminAuthBackupToSupabase({
+      rootAdminHash: nextState.rootAdminHash,
+      users: nextState.users,
+    });
     res.json({ deleted: true });
   });
 

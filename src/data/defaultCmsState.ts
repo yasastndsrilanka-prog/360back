@@ -567,6 +567,8 @@ export function buildDefaultCmsNews(): CmsNewsArticle[] {
   });
 }
 
+export const DEFAULT_CMS_BASELINE_UPDATED_AT = '2026-01-01T00:00:00.000Z';
+
 export function buildDefaultPublicCmsData(): CmsPublicData {
   return {
     settings: JSON.parse(JSON.stringify(DEFAULT_SITE_SETTINGS)) as SiteSettings,
@@ -577,6 +579,6 @@ export function buildDefaultPublicCmsData(): CmsPublicData {
     clients: JSON.parse(JSON.stringify(DEFAULT_CLIENTS)),
     feedbacks: JSON.parse(JSON.stringify(DEFAULT_FEEDBACKS)) as FeedbackEntity[],
     pageSeo: JSON.parse(JSON.stringify(DEFAULT_PAGE_SEO)) as PageSeoRecord[],
-    updatedAtIso: new Date().toISOString(),
+    updatedAtIso: DEFAULT_CMS_BASELINE_UPDATED_AT,
   };
 }

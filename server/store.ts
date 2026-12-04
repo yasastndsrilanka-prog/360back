@@ -1,21 +1,132 @@
-import { buildDefaultPublicCmsData } from '../src/data/defaultCmsState';
-import type { CmsPublicData } from '../src/types/cms';
 import {
+  DEFAULT_CMS_BASELINE_UPDATED_AT,
+  buildDefaultPublicCmsData,
+} from '../src/data/defaultCmsState';
+import type { CmsPublicData, MediaLibraryItem } from '../src/types/cms';
+import {
+  getAllMediaLibraryItems,
   loadPersistedRuntimeState,
   savePersistedRuntimeState,
   type PersistedRuntimeState,
 } from './cmsPersistence';
 import {
+  fetchAdminCmsFromSupabase,
   fetchPublicCmsFromBackendApi,
   fetchPublicCmsFromSupabase,
   getConfiguredCmsBackendOrigin,
   getServerSupabaseConfig,
+  getSupabaseConnectionSummary,
+  listMediaFromSupabaseStorage,
 } from './supabaseServer';
 
 let lastRemoteRefreshMs = 0;
 let activeRefreshPromise: Promise<CmsPublicData> | null = null;
+let lastAdminRefreshMs = 0;
+let activeAdminRefreshPromise: Promise<{ cms: CmsPublicData; cloudMedia: MediaLibraryItem[] }> | null =
+  null;
 
 const REMOTE_CACHE_TTL_MS = 15_000;
+
+function normalizeMatchToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function findMatchingLogoUrl(
+  name: string,
+  slug: string,
+  candidates: MediaLibraryItem[],
+  preferredFolderSubstrings: string[]
+): string | undefined {
+  const fullSlug = normalizeMatchToken(slug);
+  const fullName = normalizeMatchToken(name);
+  const primaryWord = normalizeMatchToken(name.split(/\s+/)[0] || slug.split('-')[0] || '');
+
+  const orderedCandidates = [...candidates].sort((a, b) => {
+    const aPref = preferredFolderSubstrings.some((f) => a.folder.toLowerCase().includes(f)) ? 0 : 1;
+    const bPref = preferredFolderSubstrings.some((f) => b.folder.toLowerCase().includes(f)) ? 0 : 1;
+    if (aPref !== bPref) return aPref - bPref;
+    const aCloud = a.id.startsWith('sb-') ? 0 : 1;
+    const bCloud = b.id.startsWith('sb-') ? 0 : 1;
+    return aCloud - bCloud;
+  });
+
+  for (const item of orderedCandidates) {
+    if (item.mediaType !== 'image') continue;
+    const fileToken = normalizeMatchToken(item.name.replace(/\.[^.]+$/, ''));
+    if (!fileToken) continue;
+    if (
+      (fullSlug.length >= 3 && fileToken.includes(fullSlug)) ||
+      (fullName.length >= 3 && fileToken.includes(fullName)) ||
+      (primaryWord.length >= 4 && fileToken.includes(primaryWord))
+    ) {
+      return item.url;
+    }
+  }
+  return undefined;
+}
+
+export function attachMatchedStorageLogos(
+  cms: CmsPublicData,
+  mediaItems: MediaLibraryItem[]
+): CmsPublicData {
+  if (!mediaItems || mediaItems.length === 0) return cms;
+
+  const clientPreferredFolders = ['client-logos', 'clients', 'logos'];
+  const clientMedia = mediaItems.filter((m) =>
+    m.id.startsWith('sb-') || clientPreferredFolders.some((f) => m.folder.toLowerCase().includes(f))
+  );
+
+  const hydratedClients = cms.clients.map((client) => {
+    if (client.logoUrl && client.logoUrl.trim()) return client;
+    const matched = findMatchingLogoUrl(client.name, client.slug, clientMedia, clientPreferredFolders);
+    return matched ? { ...client, logoUrl: matched } : client;
+  });
+
+  const brandPreferredFolders = ['brand-logos', 'brand logos', 'brands', 'logos'];
+  const brandMedia = mediaItems.filter((m) =>
+    brandPreferredFolders.some((f) => m.folder.toLowerCase().includes(f))
+  );
+
+  const hydratedBrands = cms.brands.map((brand) => {
+    let logoLightUrl = brand.logoLightUrl;
+    let logoDarkUrl = brand.logoDarkUrl;
+    if (!logoLightUrl || !logoDarkUrl) {
+      const darkMatch =
+        logoDarkUrl ||
+        findMatchingLogoUrl(
+          brand.name,
+          brand.slug,
+          brandMedia.filter((m) => /black|dark/i.test(m.name)),
+          brandPreferredFolders
+        );
+      const lightMatch =
+        logoLightUrl ||
+        findMatchingLogoUrl(
+          brand.name,
+          brand.slug,
+          brandMedia.filter((m) => /white|light/i.test(m.name)),
+          brandPreferredFolders
+        );
+      const anyMatch =
+        darkMatch ||
+        lightMatch ||
+        findMatchingLogoUrl(brand.name, brand.slug, brandMedia, brandPreferredFolders);
+      logoDarkUrl = darkMatch || anyMatch;
+      logoLightUrl = lightMatch || anyMatch;
+    }
+    return {
+      ...brand,
+      logoLightUrl,
+      logoDarkUrl,
+    };
+  });
+
+  return {
+    ...cms,
+    clients: hydratedClients,
+    brands: hydratedBrands,
+  };
+}
 
 export function mergePublicCmsWithDefaults(partial: Partial<CmsPublicData>): CmsPublicData {
   const fresh = buildDefaultPublicCmsData();
@@ -88,7 +199,21 @@ export function mergePublicCmsWithDefaults(partial: Partial<CmsPublicData>): Cms
         : fresh.brandCategories,
     brands:
       Array.isArray(partial.brands) && partial.brands.length > 0
-        ? [...partial.brands].sort((a, b) => a.displayOrder - b.displayOrder)
+        ? [...partial.brands]
+            .map((brand) => {
+              const fallback = fresh.brands.find(
+                (d) => d.id === brand.id || d.slug === brand.slug
+              );
+              return {
+                ...brand,
+                logoLightUrl: brand.logoLightUrl || fallback?.logoLightUrl,
+                logoDarkUrl: brand.logoDarkUrl || fallback?.logoDarkUrl,
+                bannerImage: brand.bannerImage?.src
+                  ? brand.bannerImage
+                  : fallback?.bannerImage || brand.bannerImage,
+              };
+            })
+            .sort((a, b) => a.displayOrder - b.displayOrder)
         : fresh.brands,
     newsCategories:
       Array.isArray(partial.newsCategories) && partial.newsCategories.length > 0
@@ -162,22 +287,24 @@ export function getPublicCmsPayload(): CmsPublicData {
 }
 
 export function updatePersistedCmsState(
-  mutator: (current: PersistedRuntimeState) => PersistedRuntimeState
+  mutator: (current: PersistedRuntimeState) => PersistedRuntimeState,
+  options?: { bumpCmsTimestamp?: boolean }
 ): PersistedRuntimeState {
   const current = loadPersistedRuntimeState();
   const next = mutator(current);
-  return savePersistedRuntimeState(next);
+  return savePersistedRuntimeState(next, options);
 }
 
 /**
- * Refreshes public website content from Supabase or external backend only when no local
- * CMS runtime edits have been written, OR merges safely on startup.
+ * Refreshes public website content from Supabase or external backend safely on startup
+ * or cache expiry, and connects matching Storage logos automatically.
  */
 export async function ensurePublicCmsLoaded(forceRefresh = false): Promise<CmsPublicData> {
   const current = getPublicCmsPayload();
   const hasRemoteSource = Boolean(getServerSupabaseConfig() || getConfiguredCmsBackendOrigin());
   if (!hasRemoteSource) {
-    return current;
+    const media = getAllMediaLibraryItems([]);
+    return attachMatchedStorageLogos(current, media);
   }
 
   const now = Date.now();
@@ -191,18 +318,38 @@ export async function ensurePublicCmsLoaded(forceRefresh = false): Promise<CmsPu
 
   activeRefreshPromise = (async () => {
     try {
-      const fromSupabase = await fetchPublicCmsFromSupabase();
+      const [fromSupabase, cloudMedia] = await Promise.all([
+        fetchPublicCmsFromSupabase(),
+        listMediaFromSupabaseStorage(),
+      ]);
       const remoteData = fromSupabase ?? (await fetchPublicCmsFromBackendApi());
+      const persisted = loadPersistedRuntimeState();
+      const supaSummary = getSupabaseConnectionSummary();
+      const isBaselineLocal =
+        !persisted.cms.updatedAtIso ||
+        persisted.cms.updatedAtIso === DEFAULT_CMS_BASELINE_UPDATED_AT;
+
       if (remoteData) {
-        const persisted = loadPersistedRuntimeState();
         const remoteTime = Date.parse(remoteData.updatedAtIso || '') || 0;
         const localTime = Date.parse(persisted.cms.updatedAtIso || '') || 0;
-        if (remoteTime > localTime || persisted.cms.updatedAtIso === buildDefaultPublicCmsData().updatedAtIso) {
+        if (forceRefresh || supaSummary.writeConfigured || isBaselineLocal || remoteTime >= localTime) {
+          const merged = attachMatchedStorageLogos(
+            mergePublicCmsWithDefaults(remoteData),
+            getAllMediaLibraryItems(cloudMedia)
+          );
           savePersistedRuntimeState({
             ...persisted,
-            cms: mergePublicCmsWithDefaults(remoteData),
+            cms: merged,
           });
         }
+      } else if (cloudMedia.length > 0) {
+        savePersistedRuntimeState({
+          ...persisted,
+          cms: attachMatchedStorageLogos(
+            mergePublicCmsWithDefaults(persisted.cms),
+            getAllMediaLibraryItems(cloudMedia)
+          ),
+        });
       }
       lastRemoteRefreshMs = Date.now();
       return getPublicCmsPayload();
@@ -214,4 +361,90 @@ export async function ensurePublicCmsLoaded(forceRefresh = false): Promise<CmsPu
   })();
 
   return activeRefreshPromise;
+}
+
+/**
+ * Refreshes full admin CMS state (including inactive/unpublished items) from Supabase DB
+ * and attaches any matching Storage bucket logos for clients & brands.
+ */
+export async function ensureAdminCmsLoaded(
+  forceRefresh = false
+): Promise<{ cms: CmsPublicData; cloudMedia: MediaLibraryItem[] }> {
+  const supaSummary = getSupabaseConnectionSummary();
+  const hasRemote = Boolean(getServerSupabaseConfig() || getConfiguredCmsBackendOrigin());
+  if (!hasRemote) {
+    const media = getAllMediaLibraryItems([]);
+    return {
+      cms: attachMatchedStorageLogos(getFullCmsState(), media),
+      cloudMedia: [],
+    };
+  }
+
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    lastAdminRefreshMs > 0 &&
+    now - lastAdminRefreshMs < REMOTE_CACHE_TTL_MS
+  ) {
+    const cloudMedia = await listMediaFromSupabaseStorage();
+    return {
+      cms: attachMatchedStorageLogos(getFullCmsState(), getAllMediaLibraryItems(cloudMedia)),
+      cloudMedia,
+    };
+  }
+
+  if (activeAdminRefreshPromise && !forceRefresh) {
+    return activeAdminRefreshPromise;
+  }
+
+  activeAdminRefreshPromise = (async () => {
+    try {
+      const [fromSupabase, cloudMedia] = await Promise.all([
+        fetchAdminCmsFromSupabase(),
+        listMediaFromSupabaseStorage(),
+      ]);
+      const remoteData = fromSupabase ?? (await fetchPublicCmsFromBackendApi());
+      const allMedia = getAllMediaLibraryItems(cloudMedia);
+      const persisted = loadPersistedRuntimeState();
+      const isBaselineLocal =
+        !persisted.cms.updatedAtIso ||
+        persisted.cms.updatedAtIso === DEFAULT_CMS_BASELINE_UPDATED_AT;
+
+      if (remoteData) {
+        const remoteTime = Date.parse(remoteData.updatedAtIso || '') || 0;
+        const localTime = Date.parse(persisted.cms.updatedAtIso || '') || 0;
+        if (forceRefresh || supaSummary.writeConfigured || isBaselineLocal || remoteTime >= localTime) {
+          const merged = attachMatchedStorageLogos(
+            mergePublicCmsWithDefaults(remoteData),
+            allMedia
+          );
+          savePersistedRuntimeState({
+            ...persisted,
+            cms: merged,
+          });
+        }
+      } else if (cloudMedia.length > 0) {
+        savePersistedRuntimeState({
+          ...persisted,
+          cms: attachMatchedStorageLogos(mergePublicCmsWithDefaults(persisted.cms), allMedia),
+        });
+      }
+
+      lastAdminRefreshMs = Date.now();
+      return {
+        cms: attachMatchedStorageLogos(getFullCmsState(), allMedia),
+        cloudMedia,
+      };
+    } catch {
+      const fallbackMedia = getAllMediaLibraryItems([]);
+      return {
+        cms: attachMatchedStorageLogos(getFullCmsState(), fallbackMedia),
+        cloudMedia: [],
+      };
+    } finally {
+      activeAdminRefreshPromise = null;
+    }
+  })();
+
+  return activeAdminRefreshPromise;
 }

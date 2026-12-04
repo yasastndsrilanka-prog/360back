@@ -1,5 +1,4 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
 import {
   Building2,
   FileText,
@@ -84,9 +83,9 @@ export const AdminOverviewPage: React.FC = () => {
         {metrics.map((m) => {
           const Icon = m.icon;
           return (
-            <Link
+            <a
               key={m.label}
-              to={m.to}
+              href={m.to}
               className="bg-white rounded-2xl border border-neutral-200/90 p-5 hover:border-[#E51B2A]/40 hover:shadow-sm transition-all flex flex-col justify-between"
             >
               <div className="flex items-start justify-between gap-2">
@@ -99,7 +98,7 @@ export const AdminOverviewPage: React.FC = () => {
                 <p className="text-3xl font-bold text-neutral-900">{m.value}</p>
                 <p className="mt-1 text-[11.5px] text-neutral-400">{m.sub}</p>
               </div>
-            </Link>
+            </a>
           );
         })}
       </div>
@@ -109,12 +108,12 @@ export const AdminOverviewPage: React.FC = () => {
         <div className="bg-white rounded-2xl border border-neutral-200 p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-[16px] font-bold text-neutral-900">Recent Enquiries</h2>
-            <Link
-              to="/enquiries"
+            <a
+              href="/enquiries"
               className="text-[12.5px] font-semibold text-[#E51B2A] hover:underline"
             >
               Manage All
-            </Link>
+            </a>
           </div>
           {enquiries.length === 0 ? (
             <div className="py-12 text-center text-[13px] text-neutral-400">
@@ -124,9 +123,9 @@ export const AdminOverviewPage: React.FC = () => {
           ) : (
             <div className="space-y-3">
               {enquiries.slice(0, 5).map((enq) => (
-                <Link
+                <a
                   key={enq.id}
-                  to="/enquiries"
+                  href="/enquiries"
                   className="block rounded-xl border border-neutral-100 hover:border-neutral-200 p-3.5 transition-colors bg-neutral-50/50"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -148,7 +147,7 @@ export const AdminOverviewPage: React.FC = () => {
                   <p className="text-[12px] text-neutral-500 truncate mt-0.5">
                     {enq.interestedService} — {enq.corporateEmail}
                   </p>
-                </Link>
+                </a>
               ))}
             </div>
           )}
@@ -160,14 +159,14 @@ export const AdminOverviewPage: React.FC = () => {
             {quickActions.map((act) => {
               const Icon = act.icon;
               return (
-                <Link
+                <a
                   key={act.label}
-                  to={act.to}
+                  href={act.to}
                   className="flex items-center gap-3 px-4 py-3.5 rounded-xl border border-neutral-200 hover:border-[#E51B2A] hover:bg-red-50/30 transition-all text-[13px] font-semibold text-neutral-800"
                 >
                   <Icon className="w-4 h-4 text-[#E51B2A] shrink-0" />
                   <span className="truncate">{act.label}</span>
-                </Link>
+                </a>
               );
             })}
           </div>

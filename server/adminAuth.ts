@@ -17,11 +17,17 @@ export interface AuthenticatedAdminRequest extends Request {
   adminUser?: AdminTokenPayload;
 }
 
-const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-
 function getSessionSecret(): string {
   const configured = (process.env.CMS_SESSION_SECRET || '').trim();
-  return configured || EPHEMERAL_SESSION_SECRET;
+  if (configured) return configured;
+  const seed =
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_URL ||
+    process.env.CMS_ADMIN_PASSWORD ||
+    process.env.CMS_ADMIN_PASSCODE ||
+    '360-management-cms-default-session-seed';
+  return crypto.createHash('sha256').update(`360-cms-session::${seed}`).digest('hex');
 }
 
 export function hashPassword(plainPassword: string): string {

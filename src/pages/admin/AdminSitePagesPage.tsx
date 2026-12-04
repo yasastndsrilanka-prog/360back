@@ -9,6 +9,7 @@ import type { SiteSettings, SocialPlatform } from '../../types/cms';
 
 type SubTabKey =
   | 'home_hero'
+  | 'branding'
   | 'watch_story'
   | 'who_we_are'
   | 'stats_workflow'
@@ -18,6 +19,7 @@ type SubTabKey =
 
 const SUB_TABS: Array<{ key: SubTabKey; label: string }> = [
   { key: 'home_hero', label: 'Home Hero' },
+  { key: 'branding', label: 'Site Logos & Branding' },
   { key: 'watch_story', label: 'Watch Our Story' },
   { key: 'who_we_are', label: 'Who We Are & Ecosystem' },
   { key: 'stats_workflow', label: 'Stats & Workflow' },
@@ -205,6 +207,53 @@ export const AdminSitePagesPage: React.FC = () => {
             }
             folder="videos"
             acceptTypes="video"
+          />
+        </div>
+      )}
+
+      {draft && activeTab === 'branding' && (
+        <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-5">
+          <div>
+            <h2 className="text-[17px] font-bold text-neutral-900">Global Site Logos & Branding</h2>
+            <p className="text-[12.5px] text-neutral-500 mt-1">
+              Connect your official 360 Management logos and favicon stored in Media Library or Supabase Storage.
+            </p>
+          </div>
+          <ImageFieldControl
+            label="Light / White Header Logo (For Dark Backgrounds)"
+            value={draft.branding?.logoLightUrl || ''}
+            onChange={(url) =>
+              setDraft({
+                ...draft,
+                branding: { ...(draft.branding || { logoLightUrl: '', logoDarkUrl: '', faviconUrl: '' }), logoLightUrl: url },
+              })
+            }
+            folder="logos"
+            helperText="Displayed on dark navigation headers, footers, and hero overlays."
+          />
+          <ImageFieldControl
+            label="Dark / Black Brand Logo (For Light Backgrounds)"
+            value={draft.branding?.logoDarkUrl || ''}
+            onChange={(url) =>
+              setDraft({
+                ...draft,
+                branding: { ...(draft.branding || { logoLightUrl: '', logoDarkUrl: '', faviconUrl: '' }), logoDarkUrl: url },
+              })
+            }
+            folder="logos"
+            helperText="Displayed on light sections, corporate headers, and portal screens."
+          />
+          <ImageFieldControl
+            label="Website Favicon"
+            value={draft.branding?.faviconUrl || ''}
+            onChange={(url) =>
+              setDraft({
+                ...draft,
+                branding: { ...(draft.branding || { logoLightUrl: '', logoDarkUrl: '', faviconUrl: '' }), faviconUrl: url },
+              })
+            }
+            folder="logos"
+            helperText="Square PNG icon shown in browser tabs."
           />
         </div>
       )}

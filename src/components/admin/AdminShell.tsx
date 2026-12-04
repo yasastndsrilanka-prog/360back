@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   Building2,
   CheckCircle2,
@@ -53,9 +52,10 @@ export const AdminShell: React.FC<AdminShellProps> = ({
   children,
 }) => {
   const { user, isChecking, bootstrap, refreshBootstrap, logout } = useAdminAuth();
-  const location = useLocation();
-  const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const currentPath =
+    (typeof window !== 'undefined' ? window.location.pathname : '/').replace(/\/+$/, '') || '/';
 
   useEffect(() => {
     if (user && !bootstrap) {
@@ -65,19 +65,27 @@ export const AdminShell: React.FC<AdminShellProps> = ({
 
   useEffect(() => {
     setMobileMenuOpen(false);
-  }, [location.pathname]);
+  }, [currentPath]);
 
-  if (isChecking) {
+  useEffect(() => {
+    if (!isChecking && !user && typeof window !== 'undefined') {
+      const target =
+        currentPath && currentPath !== '/' && currentPath !== '/login'
+          ? `/login?from=${encodeURIComponent(currentPath)}`
+          : '/login';
+      window.location.replace(target);
+    }
+  }, [isChecking, user, currentPath]);
+
+  if (isChecking || !user) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#f6f7f9]">
         <BrandApertureMark size={48} />
-        <p className="text-[13px] font-medium text-neutral-500">Loading CMS Portal...</p>
+        <p className="text-[13px] font-medium text-neutral-500">
+          {isChecking ? 'Loading CMS Portal...' : 'Redirecting to Sign In...'}
+        </p>
       </div>
     );
-  }
-
-  if (!user) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
 
   const publicSiteUrl =
@@ -92,12 +100,11 @@ export const AdminShell: React.FC<AdminShellProps> = ({
         ? 'Content Editor'
         : 'Read-Only Viewer';
 
-  const handleSignOut = () => {
-    logout();
-    navigate('/login', { replace: true });
+  const handleSignOut = async () => {
+    await logout();
+    window.location.assign('/login');
   };
 
-  const currentPath = location.pathname.replace(/\/+$/, '') || '/';
   const storageMode = bootstrap?.storageMode;
   const syncBadgeLabel =
     storageMode === 'supabase-cloud'
@@ -116,7 +123,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
     <div className="flex flex-col h-full bg-white border-r border-neutral-200 select-none">
       {/* Brand Lockup */}
       <div className="px-5 pt-6 pb-4 border-b border-neutral-100">
-        <Link to="/overview" className="block">
+        <a href="/overview" className="block">
           <img
             src="/assets/logo/360_Logo_-_Horizontal_Cropped.png"
             alt="360 Management"
@@ -125,18 +132,19 @@ export const AdminShell: React.FC<AdminShellProps> = ({
           <p className="mt-2.5 text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-[#E51B2A]">
             CMS BACKEND PORTAL
           </p>
-        </Link>
+        </a>
       </div>
 
       {/* Dedicated Page Route Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
         {ADMIN_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = currentPath === item.path;
+          const isActive =
+            currentPath === item.path || currentPath === `/admin${item.path}`;
           return (
-            <Link
+            <a
               key={item.path}
-              to={item.path}
+              href={item.path}
               className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13.5px] font-medium transition-all ${
                 isActive
                   ? 'bg-[#E51B2A] text-white shadow-sm font-semibold'
@@ -145,7 +153,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             >
               <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-neutral-500'}`} />
               <span>{item.label}</span>
-            </Link>
+            </a>
           );
         })}
       </nav>
@@ -168,7 +176,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
           </a>
           <button
             type="button"
-            onClick={handleSignOut}
+            onClick={() => void handleSignOut()}
             className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white text-[12px] font-medium text-neutral-700 hover:border-[#E51B2A] hover:text-[#E51B2A] transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
