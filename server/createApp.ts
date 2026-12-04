@@ -1,5 +1,7 @@
 import express from 'express';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import multer from 'multer';
 import {
   ensurePublicCmsLoaded,
@@ -11,13 +13,18 @@ import {
   claimRootAdminPassword,
   deleteUploadedMediaLocally,
   getAllMediaLibraryItems,
+  getResolvedUploadsDirectories,
+  isProjectUploadsWritable,
   loadPersistedRuntimeState,
+  recordMediaLibraryItem,
   saveUploadedFileLocally,
 } from './cmsPersistence';
 import {
+  clearAdminSessionCookie,
   getEnvAdminConfig,
   hashPassword,
   requireAdminAuth,
+  setAdminSessionCookie,
   signAdminToken,
   verifyConstantTimeString,
   verifyPasswordHash,
@@ -26,10 +33,13 @@ import {
 import { generateEnquiriesExcelBuffer } from './excelExport';
 import {
   deleteBrandFromSupabase,
+  deleteMediaFromSupabaseStorage,
   deleteNewsFromSupabase,
   fetchEnquiriesFromSupabase,
   forwardPublicEnquiryToBackendApi,
+  getSupabaseConnectionSummary,
   insertPublicEnquiryToSupabase,
+  listMediaFromSupabaseStorage,
   syncBrandToSupabase,
   syncClientToSupabase,
   syncFeedbackToSupabase,
@@ -37,6 +47,7 @@ import {
   syncSeoToSupabase,
   syncSettingsToSupabase,
   updateEnquiryInSupabase,
+  uploadMediaToSupabaseStorage,
 } from './supabaseServer';
 import { normalizeRoutePath, sanitizeSafeUrl, sanitizeSlug } from '../src/utils/cmsHelpers';
 import type {
@@ -170,6 +181,23 @@ export function createApiApp(): express.Express {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: '360-management-web' });
+  });
+
+  app.get('/api/uploads/:folder/:fileName', (req, res) => {
+    const safeFolder = String(req.params.folder || '').replace(/[^a-z0-9-]/gi, '');
+    const safeFile = path.basename(String(req.params.fileName || ''));
+    if (!safeFolder || !safeFile) {
+      res.status(404).end();
+      return;
+    }
+    for (const baseDir of getResolvedUploadsDirectories()) {
+      const candidate = path.resolve(baseDir, safeFolder, safeFile);
+      if (candidate.startsWith(baseDir + path.sep) && fs.existsSync(candidate)) {
+        res.sendFile(candidate);
+        return;
+      }
+    }
+    res.status(404).json({ error: 'Uploaded file not found.' });
   });
 
   app.get('/api/cms/bootstrap', async (_req, res) => {
@@ -471,6 +499,7 @@ ${xmlRows}
       isRootAdmin: true,
     });
 
+    setAdminSessionCookie(req, res, token);
     res.status(201).json({
       token,
       user: sanitizeUserAccount(admin),
@@ -518,6 +547,7 @@ ${xmlRows}
         role: user.role,
         isRootAdmin: true,
       });
+      setAdminSessionCookie(req, res, token);
       res.json({ token, user });
       return;
     }
@@ -544,6 +574,7 @@ ${xmlRows}
         role: user.role,
         isRootAdmin: true,
       });
+      setAdminSessionCookie(req, res, token);
       res.json({ token, user });
       return;
     }
@@ -562,11 +593,17 @@ ${xmlRows}
         role: matchedUser.role,
         isRootAdmin: matchedUser.isRootAdmin,
       });
+      setAdminSessionCookie(req, res, token);
       res.json({ token, user: sanitizeUserAccount(matchedUser) });
       return;
     }
 
     res.status(401).json({ error: 'Invalid email or password.' });
+  });
+
+  app.post('/api/admin/auth/logout', (req, res) => {
+    clearAdminSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.get('/api/admin/auth/me', requireAdminAuth(), (req: AuthenticatedAdminRequest, res) => {
@@ -613,13 +650,22 @@ ${xmlRows}
       createdAtIso: state.rootAdminHash?.claimedAtIso || '2026-01-01T00:00:00.000Z',
     };
 
+    const supabaseStatus = getSupabaseConnectionSummary();
+    const supabaseMedia = await listMediaFromSupabaseStorage();
+    const storageMode = supabaseStatus.writeConfigured
+      ? 'supabase-cloud'
+      : isProjectUploadsWritable()
+        ? 'local-disk'
+        : 'ephemeral-tmp';
+
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       cms: fullCms,
       enquiries: mergedEnquiries,
-      media: getAllMediaLibraryItems(),
+      media: getAllMediaLibraryItems(supabaseMedia),
       users: [rootAdminEntry, ...state.users.map(sanitizeUserAccount)],
-      storageMode: 'direct-atomic',
+      storageMode,
+      supabaseStatus,
     });
   });
 
@@ -1209,15 +1255,16 @@ ${xmlRows}
 
   /* ----------------------------- MEDIA LIBRARY ---------------------------- */
 
-  app.get('/api/admin/media', requireAdminAuth(), (_req, res) => {
-    res.json({ media: getAllMediaLibraryItems() });
+  app.get('/api/admin/media', requireAdminAuth(), async (_req, res) => {
+    const supabaseMedia = await listMediaFromSupabaseStorage();
+    res.json({ media: getAllMediaLibraryItems(supabaseMedia) });
   });
 
   app.post(
     '/api/admin/media/upload',
     requireAdminAuth(['super_admin', 'editor']),
     (req, res) => {
-      uploadMiddleware.single('file')(req, res, (err) => {
+      uploadMiddleware.single('file')(req, res, async (err) => {
         if (err) {
           res.status(400).json({ error: err.message || 'Upload failed.' });
           return;
@@ -1229,13 +1276,30 @@ ${xmlRows}
         }
         try {
           const folder = String(req.body?.folder || req.query?.folder || 'uploads');
+
+          // Prefer Supabase Storage first (auto-creates bucket & folder paths if configured)
+          const cloudItem = await uploadMediaToSupabaseStorage({
+            originalName: file.originalname,
+            mimeType: file.mimetype,
+            buffer: file.buffer,
+            folder,
+          });
+          if (cloudItem) {
+            recordMediaLibraryItem(cloudItem);
+            res.status(201).json({ item: cloudItem, storageTarget: 'supabase' });
+            return;
+          }
+
           const item = saveUploadedFileLocally({
             originalName: file.originalname,
             mimeType: file.mimetype,
             buffer: file.buffer,
             folder,
           });
-          res.status(201).json({ item });
+          res.status(201).json({
+            item,
+            storageTarget: isProjectUploadsWritable() ? 'local-disk' : 'ephemeral-tmp',
+          });
         } catch (saveErr) {
           res
             .status(400)
@@ -1248,9 +1312,16 @@ ${xmlRows}
   app.delete(
     '/api/admin/media/:id',
     requireAdminAuth(['super_admin', 'editor']),
-    (req, res) => {
-      const deleted = deleteUploadedMediaLocally(String(req.params.id));
-      res.json({ deleted });
+    async (req, res) => {
+      const id = String(req.params.id);
+      const allMedia = getAllMediaLibraryItems(await listMediaFromSupabaseStorage());
+      const target = allMedia.find((m) => m.id === id);
+      const localRes = deleteUploadedMediaLocally(id);
+      let cloudDeleted = false;
+      if (target && /^https?:\/\//i.test(target.url)) {
+        cloudDeleted = await deleteMediaFromSupabaseStorage(target.url);
+      }
+      res.json({ deleted: localRes.deleted || cloudDeleted });
     }
   );
 

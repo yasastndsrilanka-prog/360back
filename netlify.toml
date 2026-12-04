@@ -13,6 +13,12 @@
   force = true
 
 [[redirects]]
+  from = "/uploads/*"
+  to = "/.netlify/functions/api/api/uploads/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

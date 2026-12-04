@@ -70,7 +70,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     readTime: '3 min read',
     isSampleEntry: false,
     coverImage: {
-      src: '/assets/aistudio/360.jpg_1aa42490.jpeg',
+      src: '/assets/images/journal-corporate-overview.jpg',
       alt: '360 Management — Solutions Beyond Boundaries corporate brand plaque',
       focalPointClass: 'object-center',
     },
@@ -85,7 +85,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     ],
     gallery: [
       {
-        src: '/assets/aistudio/360.jpg_1aa42490.jpeg',
+        src: '/assets/images/journal-corporate-overview.jpg',
         alt: '360 Management corporate presentation plaque',
         caption: '360 Management — Solutions Beyond Boundaries',
         focalPointClass: 'object-center',
@@ -120,7 +120,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     readTime: '3 min read',
     isSampleEntry: false,
     coverImage: {
-      src: '/assets/aistudio/REWAVE_-_1.jpg_2f32e0ec.jpeg',
+      src: '/assets/images/rewave-events-experience.jpg',
       alt: 'BCAS Campus and Goldsmiths University of London official partnership signing ceremony covered by Rewave Studio',
       focalPointClass: 'object-center',
     },
@@ -136,7 +136,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     ],
     gallery: [
       {
-        src: '/assets/aistudio/REWAVE_-_1.jpg_2f32e0ec.jpeg',
+        src: '/assets/images/rewave-events-experience.jpg',
         alt: 'Goldsmiths University of London and BCAS Campus panel discussion and signing ceremony',
         caption: 'Capturing the moments of a new partnership between Goldsmiths and BCAS Campus.',
         focalPointClass: 'object-center',
@@ -171,7 +171,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     readTime: '3 min read',
     isSampleEntry: false,
     coverImage: {
-      src: '/assets/aistudio/NEXCEN_959f4c02.png',
+      src: '/assets/images/nexcen-digital-solutions.jpg',
       alt: 'NEXCEN Build Beyond Limits digital growth and enterprise systems across Sri Lanka',
       focalPointClass: 'object-center',
     },
@@ -192,7 +192,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
       "These projects demonstrate Nexcen's ability to understand different industry requirements and develop technology-driven solutions that improve operational efficiency, digital visibility, and business performance.",
     gallery: [
       {
-        src: '/assets/aistudio/NEXCEN_959f4c02.png',
+        src: '/assets/images/nexcen-digital-solutions.jpg',
         alt: 'NEXCEN digital expansion across Sri Lankan industries',
         caption: 'Delivering ERP Systems and Website Solutions for Diverse Business Sectors.',
         focalPointClass: 'object-center',
@@ -227,7 +227,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     readTime: '3 min read',
     isSampleEntry: false,
     coverImage: {
-      src: '/assets/aistudio/BizFin_00b5df6c.png',
+      src: '/assets/images/bizfin-corporate-finance.jpg',
       alt: 'BizFin Corporate Expands Its Services Beyond Accounting and Finance',
       focalPointClass: 'object-center',
     },
@@ -251,7 +251,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
       "This expansion reflects BizFin Corporate's commitment to becoming a comprehensive business support partner, helping entrepreneurs, startups, and established organizations manage essential corporate requirements under one roof.",
     gallery: [
       {
-        src: '/assets/aistudio/BizFin_00b5df6c.png',
+        src: '/assets/images/bizfin-corporate-finance.jpg',
         alt: 'BizFin Corporate expanded corporate support portfolio',
         caption: 'Comprehensive business establishment, compliance, and financial management.',
         focalPointClass: 'object-center',
@@ -286,7 +286,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     readTime: '3 min read',
     isSampleEntry: false,
     coverImage: {
-      src: '/assets/aistudio/REWAVE_-_2_8d88ca18.png',
+      src: '/assets/images/arvid-fashion-lifestyle.jpg',
       alt: 'Foxita apparel brand launch campaign produced by Rewave Studio',
       focalPointClass: 'object-[center_20%]',
     },
@@ -302,7 +302,7 @@ export const DEFAULT_JOURNAL_ARTICLES: JournalArticle[] = [
     ],
     gallery: [
       {
-        src: '/assets/aistudio/REWAVE_-_2_8d88ca18.png',
+        src: '/assets/images/arvid-fashion-lifestyle.jpg',
         alt: 'Foxita brand launch lookbook and promotional visual campaign',
         caption: 'Foxita 2025 brand launch creative production by Rewave Studio',
         focalPointClass: 'object-[center_20%]',

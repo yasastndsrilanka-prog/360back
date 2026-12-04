@@ -36,6 +36,12 @@ export interface AdminBootstrapPayload {
   media: MediaLibraryItem[];
   users: CmsUserAccount[];
   storageMode: string;
+  supabaseStatus?: {
+    url: string;
+    bucket: string;
+    readConfigured: boolean;
+    writeConfigured: boolean;
+  };
 }
 
 async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -51,6 +57,7 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers,
+    credentials: 'same-origin',
     cache: 'no-store',
   });
 
@@ -89,6 +96,24 @@ export async function loginAdminAccount(params: {
   });
   setAdminBearerToken(res.token);
   return res;
+}
+
+export async function fetchAdminSessionUser(): Promise<CmsUserAccount | null> {
+  try {
+    const res = await adminFetch<{ user: CmsUserAccount }>('/api/admin/auth/me');
+    return res.user ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function logoutAdminAccount(): Promise<void> {
+  setAdminBearerToken(null);
+  try {
+    await adminFetch('/api/admin/auth/logout', { method: 'POST' });
+  } catch {
+    // Ignore logout network error
+  }
 }
 
 export async function fetchAdminBootstrap(): Promise<AdminBootstrapPayload> {
@@ -232,7 +257,10 @@ export async function downloadEnquiriesExcelFile(): Promise<void> {
   if (inMemoryAdminToken) {
     headers.set('Authorization', `Bearer ${inMemoryAdminToken}`);
   }
-  const res = await fetch('/api/admin/enquiries/export', { headers });
+  const res = await fetch('/api/admin/enquiries/export', {
+    headers,
+    credentials: 'same-origin',
+  });
   if (!res.ok) {
     throw new Error('Failed to generate Excel export.');
   }

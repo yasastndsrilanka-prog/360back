@@ -3,8 +3,9 @@ import type { CmsUserAccount } from '../types/cms';
 import {
   fetchAdminAuthStatus,
   fetchAdminBootstrap,
+  fetchAdminSessionUser,
   loginAdminAccount,
-  setAdminBearerToken,
+  logoutAdminAccount,
   setupRootAdminAccount,
   type AdminAuthStatus,
   type AdminBootstrapPayload,
@@ -34,6 +35,12 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       const status = await fetchAdminAuthStatus();
       setAuthStatus(status);
+      if (!status.setupRequired) {
+        const sessionUser = await fetchAdminSessionUser();
+        if (sessionUser) {
+          setUser(sessionUser);
+        }
+      }
     } catch {
       setAuthStatus({
         setupRequired: false,
@@ -78,7 +85,7 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const logout = useCallback(() => {
-    setAdminBearerToken(null);
+    void logoutAdminAccount();
     setUser(null);
     setBootstrap(null);
   }, []);

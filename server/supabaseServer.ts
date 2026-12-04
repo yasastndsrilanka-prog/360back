@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 import type {
   BrandCategoryEntity,
   CmsBrandEntity,
@@ -6,6 +7,7 @@ import type {
   CmsPublicData,
   EnquiryRecord,
   FeedbackEntity,
+  MediaLibraryItem,
   NewsCategoryEntity,
   PageSeoRecord,
   SiteSettings,
@@ -713,4 +715,203 @@ export async function updateEnquiryInSupabase(enquiry: EnquiryRecord): Promise<v
     // Non-fatal sync
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* SUPABASE STORAGE BUCKET & MEDIA LIBRARY HELPERS                            */
+/* -------------------------------------------------------------------------- */
+
+const ensuredBuckets = new Set<string>();
+
+export function getSupabaseConnectionSummary(): {
+  url: string;
+  bucket: string;
+  readConfigured: boolean;
+  writeConfigured: boolean;
+} {
+  const readCfg = getServerSupabaseConfig();
+  const writeClient = getSupabaseAdminWriterClient();
+  return {
+    url: getResolvedSupabaseUrl(),
+    bucket: getResolvedSupabaseBucket(),
+    readConfigured: Boolean(readCfg),
+    writeConfigured: Boolean(writeClient),
+  };
+}
+
+export async function ensureSupabaseStorageBucket(bucketName = getResolvedSupabaseBucket()): Promise<boolean> {
+  if (ensuredBuckets.has(bucketName)) return true;
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return false;
+
+  try {
+    const { data: existing, error: getErr } = await client.storage.getBucket(bucketName);
+    if (existing && !getErr) {
+      ensuredBuckets.add(bucketName);
+      return true;
+    }
+    const { error: createErr } = await client.storage.createBucket(bucketName, {
+      public: true,
+      fileSizeLimit: 25 * 1024 * 1024,
+    });
+    if (!createErr || /already exists/i.test(createErr.message || '')) {
+      ensuredBuckets.add(bucketName);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function uploadMediaToSupabaseStorage(params: {
+  originalName: string;
+  mimeType: string;
+  buffer: Buffer;
+  folder: string;
+}): Promise<MediaLibraryItem | null> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return null;
+
+  const bucket = getResolvedSupabaseBucket();
+  const bucketReady = await ensureSupabaseStorageBucket(bucket);
+  if (!bucketReady) return null;
+
+  const safeFolder =
+    String(params.folder || 'uploads')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-|-$/g, '') || 'uploads';
+
+  const lastDot = params.originalName.lastIndexOf('.');
+  const extRaw = lastDot >= 0 ? params.originalName.slice(lastDot).toLowerCase() : '';
+  const safeExt = /^\.[a-z0-9]{1,8}$/.test(extRaw) ? extRaw : '.bin';
+  const rawBase = lastDot >= 0 ? params.originalName.slice(0, lastDot) : params.originalName || 'upload';
+  const baseName =
+    rawBase
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48) || 'asset';
+
+  const fileName = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}-${baseName}${safeExt}`;
+  const storagePath = `${safeFolder}/${fileName}`;
+
+  try {
+    const { error: uploadErr } = await client.storage.from(bucket).upload(storagePath, params.buffer, {
+      contentType: params.mimeType || 'application/octet-stream',
+      upsert: false,
+      cacheControl: '31536000',
+    });
+    if (uploadErr) {
+      return null;
+    }
+
+    const { data: urlData } = client.storage.from(bucket).getPublicUrl(storagePath);
+    const publicUrl = urlData?.publicUrl;
+    if (!publicUrl) return null;
+
+    const isVideo = params.mimeType.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(safeExt);
+    return {
+      id: `sb-${crypto.createHash('md5').update(storagePath).digest('hex').slice(0, 10)}`,
+      name: fileName,
+      url: publicUrl,
+      folder: safeFolder,
+      mediaType: isVideo ? 'video' : 'image',
+      sizeBytes: params.buffer.length,
+      uploadedAtIso: new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function listMediaFromSupabaseStorage(): Promise<MediaLibraryItem[]> {
+  const client = getSupabaseAdminWriterClient() || getSupabasePublicReaderClient();
+  if (!client) return [];
+
+  const bucket = getResolvedSupabaseBucket();
+  const items: MediaLibraryItem[] = [];
+  const knownFolders = [
+    '',
+    'uploads',
+    'cms-uploads',
+    'news',
+    'news-gallery',
+    'brands',
+    'brand-logos',
+    'social-share',
+    'general',
+    'client-logos',
+  ];
+
+  const scannedFolders = new Set<string>();
+
+  async function scanPrefix(prefix: string) {
+    if (scannedFolders.has(prefix)) return;
+    scannedFolders.add(prefix);
+    try {
+      const { data, error } = await client!.storage.from(bucket).list(prefix, {
+        limit: 100,
+        sortBy: { column: 'created_at', order: 'desc' },
+      });
+      if (error || !Array.isArray(data)) return;
+
+      for (const entry of data) {
+        if (!entry.name || entry.name === '.emptyFolderPlaceholder') continue;
+        // Subdirectory entry in Supabase Storage has id === null
+        if (entry.id === null) {
+          const sub = prefix ? `${prefix}/${entry.name}` : entry.name;
+          await scanPrefix(sub);
+          continue;
+        }
+        if (!/\.(png|jpg|jpeg|webp|gif|svg|mp4|webm|mov)$/i.test(entry.name)) continue;
+        const fullPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const { data: urlData } = client!.storage.from(bucket).getPublicUrl(fullPath);
+        if (!urlData?.publicUrl) continue;
+        const isVideo = /\.(mp4|webm|mov)$/i.test(entry.name);
+        const meta = (entry.metadata || {}) as { size?: number };
+        items.push({
+          id: `sb-${crypto.createHash('md5').update(fullPath).digest('hex').slice(0, 10)}`,
+          name: entry.name,
+          url: urlData.publicUrl,
+          folder: prefix || 'supabase-root',
+          mediaType: isVideo ? 'video' : 'image',
+          sizeBytes: typeof meta.size === 'number' ? meta.size : 0,
+          uploadedAtIso: entry.created_at || entry.updated_at || new Date().toISOString(),
+        });
+      }
+    } catch {
+      // Non-fatal listing failure
+    }
+  }
+
+  for (const folder of knownFolders) {
+    await scanPrefix(folder);
+  }
+
+  return items;
+}
+
+export async function deleteMediaFromSupabaseStorage(publicUrlOrPath: string): Promise<boolean> {
+  const client = getSupabaseAdminWriterClient();
+  if (!client) return false;
+
+  const bucket = getResolvedSupabaseBucket();
+  const marker = `/storage/v1/object/public/${bucket}/`;
+  let storagePath = publicUrlOrPath;
+  const idx = publicUrlOrPath.indexOf(marker);
+  if (idx >= 0) {
+    storagePath = decodeURIComponent(publicUrlOrPath.slice(idx + marker.length));
+  } else if (/^https?:\/\//i.test(publicUrlOrPath)) {
+    return false;
+  }
+
+  try {
+    const { error } = await client.storage.from(bucket).remove([storagePath]);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 

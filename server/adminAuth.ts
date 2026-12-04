@@ -103,16 +103,66 @@ export function verifyAdminToken(token: string): AdminTokenPayload | null {
   }
 }
 
+export const ADMIN_SESSION_COOKIE_NAME = 'cms_admin_session';
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+export function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps =
+    req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https');
+  const attrs = [
+    `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=86400',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    ...(isHttps ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+export function clearAdminSessionCookie(req: Request, res: Response): void {
+  const isHttps =
+    req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https');
+  const attrs = [
+    `${ADMIN_SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    ...(isHttps ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
 export function requireAdminAuth(allowedRoles?: AdminRole[]) {
   return (req: AuthenticatedAdminRequest, res: Response, next: NextFunction): void => {
     const authHeader = String(req.headers.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!bearer) {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = bearer || cookies[ADMIN_SESSION_COOKIE_NAME] || '';
+    if (!token) {
       res.status(401).json({ error: 'Authentication required. Please sign in.' });
       return;
     }
 
-    const payload = verifyAdminToken(bearer);
+    const payload = verifyAdminToken(token);
     if (!payload) {
       res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
       return;

@@ -3,13 +3,15 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createApiApp } from './server/createApp';
+import { ensureStorageDirectories, getResolvedUploadsDirectories } from './server/cmsPersistence';
 import { ensurePublicCmsLoaded } from './server/store';
 
-const PORT = Number(process.env.PORT || 4000);
+const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 const BASE_DIR = import.meta.dirname;
 
 async function startBackendPortalServer() {
+  ensureStorageDirectories();
   await ensurePublicCmsLoaded();
 
   const app = express();
@@ -18,15 +20,12 @@ async function startBackendPortalServer() {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     next();
   });
 
-  const uploadsDir = path.resolve(BASE_DIR, 'public', 'uploads');
-  if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+  for (const dir of getResolvedUploadsDirectories()) {
+    app.use('/uploads', express.static(dir, { maxAge: '7d' }));
   }
-  app.use('/uploads', express.static(uploadsDir, { maxAge: '7d' }));
 
   app.use(createApiApp());
 
@@ -37,6 +36,43 @@ async function startBackendPortalServer() {
       server: { middlewareMode: true },
       appType: 'custom',
     });
+
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET') return next();
+      if (
+        req.path.startsWith('/api') ||
+        req.path.startsWith('/uploads') ||
+        req.path.startsWith('/assets') ||
+        req.path.startsWith('/src') ||
+        req.path.startsWith('/@') ||
+        path.extname(req.path) !== ''
+      ) {
+        return next();
+      }
+      const accept = String(req.headers.accept || '');
+      if (accept && !accept.includes('text/html') && !accept.includes('*/*')) {
+        return next();
+      }
+
+      const cleanRel = req.path.replace(/^\/+|\/+$/g, '');
+      const routeHtml = cleanRel
+        ? path.resolve(BASE_DIR, cleanRel, 'index.html')
+        : path.resolve(BASE_DIR, 'index.html');
+      const target =
+        cleanRel && routeHtml.startsWith(BASE_DIR + path.sep) && fs.existsSync(routeHtml)
+          ? routeHtml
+          : path.resolve(BASE_DIR, 'index.html');
+
+      try {
+        const raw = fs.readFileSync(target, 'utf8');
+        const html = await vite.transformIndexHtml(req.originalUrl, raw);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
 
     app.use(async (req, res, next) => {

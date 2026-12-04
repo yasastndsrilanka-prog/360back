@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import { buildDefaultPublicCmsData } from '../src/data/defaultCmsState';
@@ -27,42 +28,172 @@ export interface PersistedRuntimeState {
   };
 }
 
-const RUNTIME_DIR = path.resolve(process.cwd(), '.cms-runtime-data');
-const STATE_FILE = path.resolve(RUNTIME_DIR, 'cms-state.json');
-const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
+const PROJECT_RUNTIME_DIR = path.resolve(process.cwd(), '.cms-runtime-data');
+const TMP_RUNTIME_DIR = path.resolve(os.tmpdir(), '360-cms-runtime');
+
+const PROJECT_UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
+const TMP_UPLOADS_DIR = path.resolve(os.tmpdir(), '360-cms-uploads');
+
+const DEFAULT_UPLOAD_SUBFOLDERS = [
+  'news',
+  'news-gallery',
+  'brands',
+  'brand-logos',
+  'cms-uploads',
+  'social-share',
+  'general',
+  'uploads',
+];
+
+function ensureDir(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveWritableRuntimeDir(): string {
+  if (ensureDir(PROJECT_RUNTIME_DIR)) {
+    try {
+      fs.accessSync(PROJECT_RUNTIME_DIR, fs.constants.W_OK);
+      return PROJECT_RUNTIME_DIR;
+    } catch {
+      // Fall back to os.tmpdir()
+    }
+  }
+  ensureDir(TMP_RUNTIME_DIR);
+  return TMP_RUNTIME_DIR;
+}
+
+function resolveWritableUploadsDir(): { dir: string; isTmp: boolean } {
+  if (ensureDir(PROJECT_UPLOADS_DIR)) {
+    try {
+      fs.accessSync(PROJECT_UPLOADS_DIR, fs.constants.W_OK);
+      return { dir: PROJECT_UPLOADS_DIR, isTmp: false };
+    } catch {
+      // Read-only project filesystem (e.g., /var/task on serverless)
+    }
+  }
+  ensureDir(TMP_UPLOADS_DIR);
+  return { dir: TMP_UPLOADS_DIR, isTmp: true };
+}
+
+export function ensureStorageDirectories(): {
+  runtimeDir: string;
+  uploadsDir: string;
+  isTmpFallback: boolean;
+} {
+  const runtimeDir = resolveWritableRuntimeDir();
+  const uploads = resolveWritableUploadsDir();
+  for (const sub of DEFAULT_UPLOAD_SUBFOLDERS) {
+    ensureDir(path.resolve(uploads.dir, sub));
+  }
+  return {
+    runtimeDir,
+    uploadsDir: uploads.dir,
+    isTmpFallback: uploads.isTmp,
+  };
+}
+
+export function getResolvedUploadsDirectories(): string[] {
+  const dirs: string[] = [];
+  if (fs.existsSync(PROJECT_UPLOADS_DIR)) dirs.push(PROJECT_UPLOADS_DIR);
+  if (fs.existsSync(TMP_UPLOADS_DIR) && TMP_UPLOADS_DIR !== PROJECT_UPLOADS_DIR) {
+    dirs.push(TMP_UPLOADS_DIR);
+  }
+  return dirs;
+}
+
+export function isProjectUploadsWritable(): boolean {
+  return !resolveWritableUploadsDir().isTmp;
+}
+
+// Automatically ensure directories exist on startup
+ensureStorageDirectories();
+
+function getStateFilePath(): string {
+  const dir = resolveWritableRuntimeDir();
+  return path.resolve(dir, 'cms-state.json');
+}
+
+function scanMediaDirRecursive(
+  baseDir: string,
+  urlPrefix: string,
+  folderLabelOverride?: string
+): MediaLibraryItem[] {
+  if (!fs.existsSync(baseDir)) return [];
+  const items: MediaLibraryItem[] = [];
+
+  try {
+    const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.resolve(baseDir, entry.name);
+      if (!fullPath.startsWith(baseDir + path.sep)) continue;
+      if (entry.isDirectory()) {
+        items.push(
+          ...scanMediaDirRecursive(
+            fullPath,
+            `${urlPrefix}/${entry.name}`,
+            folderLabelOverride || entry.name
+          )
+        );
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (!/\.(png|jpg|jpeg|webp|gif|svg|mp4|webm|mov)$/i.test(entry.name)) continue;
+      const stats = fs.statSync(fullPath);
+      const isVideo = /\.(mp4|webm|mov)$/i.test(entry.name);
+      items.push({
+        id: `asset-${crypto.createHash('md5').update(`${urlPrefix}/${entry.name}`).digest('hex').slice(0, 10)}`,
+        name: entry.name,
+        url: `${urlPrefix}/${entry.name}`,
+        folder: folderLabelOverride || 'uploads',
+        mediaType: isVideo ? 'video' : 'image',
+        sizeBytes: stats.size,
+        uploadedAtIso: stats.mtime.toISOString(),
+      });
+    }
+  } catch {
+    // Ignore unreadable directories cleanly
+  }
+
+  return items;
+}
 
 function listBundledAssets(): MediaLibraryItem[] {
-  const items: MediaLibraryItem[] = [];
   const folders: Array<{ dir: string; prefix: string; folderLabel: string }> = [
-    { dir: path.resolve(process.cwd(), 'public', 'assets', 'images'), prefix: '/assets/images', folderLabel: 'Site Images' },
-    { dir: path.resolve(process.cwd(), 'public', 'assets', 'logo'), prefix: '/assets/logo', folderLabel: 'Brand Logos' },
-    { dir: path.resolve(process.cwd(), 'public', 'assets', 'aistudio'), prefix: '/assets/aistudio', folderLabel: 'News & Editorial' },
+    {
+      dir: path.resolve(process.cwd(), 'public', 'assets', 'images'),
+      prefix: '/assets/images',
+      folderLabel: 'Site Images',
+    },
+    {
+      dir: path.resolve(process.cwd(), 'public', 'assets', 'logo'),
+      prefix: '/assets/logo',
+      folderLabel: 'Brand Logos',
+    },
+    {
+      dir: path.resolve(process.cwd(), 'public', 'assets', 'aistudio'),
+      prefix: '/assets/aistudio',
+      folderLabel: 'News & Editorial',
+    },
   ];
 
+  const items: MediaLibraryItem[] = [];
   for (const entry of folders) {
-    if (!fs.existsSync(entry.dir)) continue;
-    try {
-      const files = fs.readdirSync(entry.dir);
-      for (const fileName of files) {
-        if (!/\.(png|jpg|jpeg|webp|gif|svg|mp4|webm|mov)$/i.test(fileName)) continue;
-        const fullPath = path.resolve(entry.dir, fileName);
-        if (!fullPath.startsWith(entry.dir + path.sep)) continue;
-        const stats = fs.statSync(fullPath);
-        if (!stats.isFile()) continue;
-        const isVideo = /\.(mp4|webm|mov)$/i.test(fileName);
-        items.push({
-          id: `asset-${crypto.createHash('md5').update(`${entry.prefix}/${fileName}`).digest('hex').slice(0, 10)}`,
-          name: fileName,
-          url: `${entry.prefix}/${fileName}`,
-          folder: entry.folderLabel,
-          mediaType: isVideo ? 'video' : 'image',
-          sizeBytes: stats.size,
-          uploadedAtIso: stats.mtime.toISOString(),
-        });
-      }
-    } catch {
-      // Ignore unreadable directories cleanly
-    }
+    items.push(...scanMediaDirRecursive(entry.dir, entry.prefix, entry.folderLabel));
+  }
+
+  // Also include any files already saved inside public/uploads or tmp uploads
+  if (fs.existsSync(PROJECT_UPLOADS_DIR)) {
+    items.push(...scanMediaDirRecursive(PROJECT_UPLOADS_DIR, '/uploads'));
+  }
+  if (fs.existsSync(TMP_UPLOADS_DIR)) {
+    items.push(...scanMediaDirRecursive(TMP_UPLOADS_DIR, '/api/uploads'));
   }
 
   return items;
@@ -79,18 +210,13 @@ function createInitialState(): PersistedRuntimeState {
 
 let memoryState: PersistedRuntimeState | null = null;
 
-function ensureDir(dirPath: string) {
-  if (!fs.existsSync(dirPath)) {
-    fs.mkdirSync(dirPath, { recursive: true });
-  }
-}
-
 export function loadPersistedRuntimeState(): PersistedRuntimeState {
   if (memoryState) return memoryState;
 
   try {
-    if (fs.existsSync(STATE_FILE)) {
-      const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    const stateFile = getStateFilePath();
+    if (fs.existsSync(stateFile)) {
+      const raw = fs.readFileSync(stateFile, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedRuntimeState>;
       const fallback = createInitialState();
       memoryState = {
@@ -149,8 +275,9 @@ export function savePersistedRuntimeState(next: PersistedRuntimeState): Persiste
   };
 
   try {
-    ensureDir(RUNTIME_DIR);
-    fs.writeFileSync(STATE_FILE, JSON.stringify(memoryState, null, 2), 'utf8');
+    const stateFile = getStateFilePath();
+    ensureDir(path.dirname(stateFile));
+    fs.writeFileSync(stateFile, JSON.stringify(memoryState, null, 2), 'utf8');
   } catch {
     // Keep in-memory state active even on read-only serverless filesystems
   }
@@ -158,16 +285,26 @@ export function savePersistedRuntimeState(next: PersistedRuntimeState): Persiste
   return memoryState;
 }
 
-export function getAllMediaLibraryItems(): MediaLibraryItem[] {
+export function recordMediaLibraryItem(item: MediaLibraryItem): void {
+  const state = loadPersistedRuntimeState();
+  savePersistedRuntimeState({
+    ...state,
+    media: [item, ...state.media.filter((m) => m.url !== item.url)],
+  });
+}
+
+export function getAllMediaLibraryItems(extraCloudItems: MediaLibraryItem[] = []): MediaLibraryItem[] {
   const state = loadPersistedRuntimeState();
   const bundled = listBundledAssets();
-  const existingUrls = new Set(state.media.map((m) => m.url));
-  const combined = [...state.media];
-  for (const b of bundled) {
-    if (!existingUrls.has(b.url)) {
-      combined.push(b);
-    }
+  const seenUrls = new Set<string>();
+  const combined: MediaLibraryItem[] = [];
+
+  for (const item of [...extraCloudItems, ...state.media, ...bundled]) {
+    if (!item?.url || seenUrls.has(item.url)) continue;
+    seenUrls.add(item.url);
+    combined.push(item);
   }
+
   return combined;
 }
 
@@ -177,10 +314,11 @@ export function saveUploadedFileLocally(params: {
   buffer: Buffer;
   folder: string;
 }): MediaLibraryItem {
-  const safeFolder = String(params.folder || 'general')
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-|-$/g, '') || 'general';
+  const safeFolder =
+    String(params.folder || 'general')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-|-$/g, '') || 'general';
   const extRaw = path.extname(params.originalName || '').toLowerCase();
   const safeExt = /^\.[a-z0-9]{1,8}$/.test(extRaw) ? extRaw : '.bin';
   const baseName =
@@ -192,11 +330,14 @@ export function saveUploadedFileLocally(params: {
       .slice(0, 48) || 'asset';
   const fileName = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}-${baseName}${safeExt}`;
 
-  const targetDir = path.resolve(UPLOADS_DIR, safeFolder);
-  if (!targetDir.startsWith(UPLOADS_DIR + path.sep) && targetDir !== UPLOADS_DIR) {
+  const uploadsTarget = resolveWritableUploadsDir();
+  const targetDir = path.resolve(uploadsTarget.dir, safeFolder);
+  if (!targetDir.startsWith(uploadsTarget.dir + path.sep) && targetDir !== uploadsTarget.dir) {
     throw new Error('Invalid upload folder path.');
   }
-  ensureDir(targetDir);
+  if (!ensureDir(targetDir)) {
+    throw new Error(`Unable to initialize upload directory for folder "${safeFolder}".`);
+  }
 
   const resolvedFile = path.resolve(targetDir, fileName);
   if (!resolvedFile.startsWith(targetDir + path.sep)) {
@@ -206,47 +347,50 @@ export function saveUploadedFileLocally(params: {
   fs.writeFileSync(resolvedFile, params.buffer);
 
   const isVideo = params.mimeType.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(safeExt);
+  const urlPrefix = uploadsTarget.isTmp ? '/api/uploads' : '/uploads';
   const item: MediaLibraryItem = {
     id: `media-${crypto.randomUUID().slice(0, 8)}`,
     name: fileName,
-    url: `/uploads/${safeFolder}/${fileName}`,
+    url: `${urlPrefix}/${safeFolder}/${fileName}`,
     folder: safeFolder,
     mediaType: isVideo ? 'video' : 'image',
     sizeBytes: params.buffer.length,
     uploadedAtIso: new Date().toISOString(),
   };
 
-  const state = loadPersistedRuntimeState();
-  savePersistedRuntimeState({
-    ...state,
-    media: [item, ...state.media],
-  });
-
+  recordMediaLibraryItem(item);
   return item;
 }
 
-export function deleteUploadedMediaLocally(mediaId: string): boolean {
+export function deleteUploadedMediaLocally(mediaId: string): { deleted: boolean; url?: string } {
   const state = loadPersistedRuntimeState();
   const target = state.media.find((m) => m.id === mediaId);
-  if (!target) return false;
 
-  if (target.url.startsWith('/uploads/')) {
-    const rel = target.url.slice('/uploads/'.length);
-    const resolved = path.resolve(UPLOADS_DIR, rel);
-    if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
-      try {
-        fs.unlinkSync(resolved);
-      } catch {
-        // Ignore file delete errors
+  if (target) {
+    for (const prefix of ['/uploads/', '/api/uploads/']) {
+      if (target.url.startsWith(prefix)) {
+        const rel = target.url.slice(prefix.length);
+        for (const baseDir of [PROJECT_UPLOADS_DIR, TMP_UPLOADS_DIR]) {
+          const resolved = path.resolve(baseDir, rel);
+          if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved)) {
+            try {
+              fs.unlinkSync(resolved);
+            } catch {
+              // Ignore file delete errors
+            }
+          }
+        }
       }
     }
+
+    savePersistedRuntimeState({
+      ...state,
+      media: state.media.filter((m) => m.id !== mediaId),
+    });
+    return { deleted: true, url: target.url };
   }
 
-  savePersistedRuntimeState({
-    ...state,
-    media: state.media.filter((m) => m.id !== mediaId),
-  });
-  return true;
+  return { deleted: false };
 }
 
 export function claimRootAdminPassword(params: {

@@ -4,51 +4,46 @@ import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 
-const BACKEND_PORTAL_ROUTES = [
-  { route: '/login', title: 'Sign In — CMS Backend Portal | 360 Management' },
-  { route: '/overview', title: 'Overview — CMS Backend Portal | 360 Management' },
-  { route: '/site-pages', title: 'Site & Pages — CMS Backend Portal | 360 Management' },
-  { route: '/brands', title: 'Brands & Tablet Showcase — CMS Backend Portal | 360 Management' },
-  { route: '/news', title: 'News & Journal — CMS Backend Portal | 360 Management' },
-  { route: '/clients', title: 'Clients & Feedbacks — CMS Backend Portal | 360 Management' },
-  { route: '/seo', title: 'SEO & Routes — CMS Backend Portal | 360 Management' },
-  { route: '/enquiries', title: 'Enquiries — CMS Backend Portal | 360 Management' },
-  { route: '/media', title: 'Media Library — CMS Backend Portal | 360 Management' },
-  { route: '/users', title: 'CMS Users — CMS Backend Portal | 360 Management' },
-  { route: '/preview', title: 'Website Preview — CMS Backend Portal | 360 Management' },
-];
+const PORTAL_HTML_INPUTS = {
+  main: path.resolve(import.meta.dirname, 'index.html'),
+  login: path.resolve(import.meta.dirname, 'login/index.html'),
+  overview: path.resolve(import.meta.dirname, 'overview/index.html'),
+  'site-pages': path.resolve(import.meta.dirname, 'site-pages/index.html'),
+  brands: path.resolve(import.meta.dirname, 'brands/index.html'),
+  news: path.resolve(import.meta.dirname, 'news/index.html'),
+  clients: path.resolve(import.meta.dirname, 'clients/index.html'),
+  seo: path.resolve(import.meta.dirname, 'seo/index.html'),
+  enquiries: path.resolve(import.meta.dirname, 'enquiries/index.html'),
+  media: path.resolve(import.meta.dirname, 'media/index.html'),
+  users: path.resolve(import.meta.dirname, 'users/index.html'),
+  preview: path.resolve(import.meta.dirname, 'preview/index.html'),
+};
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
     {
-      name: 'generate-backend-portal-pages',
+      name: 'generate-404-fallback',
       apply: 'build',
       closeBundle(error?: Error): void {
         if (error) return;
         const distDir = path.resolve(import.meta.dirname, 'dist');
         const indexPath = path.resolve(distDir, 'index.html');
         if (!fs.existsSync(indexPath)) return;
-
-        const baseHtml = fs.readFileSync(indexPath, 'utf8');
-        for (const entry of BACKEND_PORTAL_ROUTES) {
-          const clean = entry.route.replace(/^\/+|\/+$/g, '');
-          const dir = path.resolve(distDir, clean);
-          fs.mkdirSync(dir, { recursive: true });
-          const html = baseHtml.replace(
-            /<title>[\s\S]*?<\/title>/i,
-            `<title>${entry.title}</title>`
-          );
-          fs.writeFileSync(path.resolve(dir, 'index.html'), html);
-        }
-        fs.writeFileSync(path.resolve(distDir, '404.html'), baseHtml);
+        fs.copyFileSync(indexPath, path.resolve(distDir, '404.html'));
       },
     },
   ],
+  build: {
+    rollupOptions: {
+      input: PORTAL_HTML_INPUTS,
+    },
+  },
   server: {
     host: '0.0.0.0',
-    port: 4000,
+    port: 3000,
+    allowedHosts: true,
     hmr: process.env.DISABLE_HMR !== 'true',
   },
 });

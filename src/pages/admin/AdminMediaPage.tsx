@@ -84,6 +84,19 @@ export const AdminMediaPage: React.FC = () => {
         </div>
       }
     >
+      {bootstrap && !bootstrap.supabaseStatus?.writeConfigured && (
+        <div className="mb-4 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[12.5px]">
+          <strong>Storage Mode:</strong>{' '}
+          {bootstrap.storageMode === 'ephemeral-tmp'
+            ? 'Temporary serverless directory (/tmp). '
+            : 'Local project directory (/public/uploads). '}
+          To upload media directly into your Supabase Storage bucket (
+          <code>{bootstrap.supabaseStatus?.bucket || '360'}</code>), set{' '}
+          <code>SUPABASE_URL</code> and <code>SUPABASE_SERVICE_ROLE_KEY</code> in your
+          environment variables.
+        </div>
+      )}
+
       {error && (
         <div className="mb-4 px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[13px]">
           {error}
@@ -168,7 +181,9 @@ export const AdminMediaPage: React.FC = () => {
                     </>
                   )}
                 </button>
-                {item.url.startsWith('/uploads/') && (
+                {(item.url.startsWith('/uploads/') ||
+                  item.url.startsWith('/api/uploads/') ||
+                  item.id.startsWith('sb-')) && (
                   <button
                     type="button"
                     onClick={async () => {

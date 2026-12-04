@@ -78,9 +78,9 @@ export const AdminLoginPage: React.FC = () => {
         {/* Centered Brand Lockup */}
         <div className="text-center mb-8">
           <img
-            src="/assets/logo/360_Logo_-_Black_Text__PNG__a57518a5.png"
+            src="/assets/logo/360_Logo_-_Horizontal_Cropped.png"
             alt="360 Management"
-            className="h-11 w-auto mx-auto object-contain"
+            className="h-12 sm:h-14 w-auto max-w-[260px] mx-auto object-contain"
           />
           <p className="mt-4 text-[11px] font-extrabold tracking-[0.16em] uppercase text-[#E51B2A]">
             {isFirstRunSetup ? 'FIRST-TIME PORTAL SETUP' : 'CMS BACKEND PORTAL'}

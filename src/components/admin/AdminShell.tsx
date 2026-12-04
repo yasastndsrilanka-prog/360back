@@ -97,15 +97,30 @@ export const AdminShell: React.FC<AdminShellProps> = ({
     navigate('/login', { replace: true });
   };
 
+  const currentPath = location.pathname.replace(/\/+$/, '') || '/';
+  const storageMode = bootstrap?.storageMode;
+  const syncBadgeLabel =
+    storageMode === 'supabase-cloud'
+      ? 'Supabase Cloud Sync Active'
+      : storageMode === 'ephemeral-tmp'
+        ? 'Temporary Storage (Add Supabase Key)'
+        : 'Local Storage Sync Active';
+  const syncBadgeMobileLabel =
+    storageMode === 'supabase-cloud'
+      ? 'Supabase Sync'
+      : storageMode === 'ephemeral-tmp'
+        ? 'Temp Storage'
+        : 'Local Sync';
+
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-neutral-200 select-none">
       {/* Brand Lockup */}
       <div className="px-5 pt-6 pb-4 border-b border-neutral-100">
         <Link to="/overview" className="block">
           <img
-            src="/assets/logo/360_Logo_-_Black_Text__PNG__a57518a5.png"
+            src="/assets/logo/360_Logo_-_Horizontal_Cropped.png"
             alt="360 Management"
-            className="h-9 w-auto object-contain"
+            className="h-10 w-auto max-w-full object-contain"
           />
           <p className="mt-2.5 text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-[#E51B2A]">
             CMS BACKEND PORTAL
@@ -117,7 +132,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
         {ADMIN_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = location.pathname === item.path;
+          const isActive = currentPath === item.path;
           return (
             <Link
               key={item.path}
@@ -197,8 +212,14 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             </button>
             <span className="text-[14px] font-bold text-neutral-900">CMS Portal</span>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
-            <CheckCircle2 className="w-3.5 h-3.5" /> Live Sync
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+              storageMode === 'ephemeral-tmp'
+                ? 'bg-amber-50 border-amber-200 text-amber-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" /> {syncBadgeMobileLabel}
           </span>
         </div>
 
@@ -215,9 +236,15 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             </div>
             <div className="flex items-center gap-3">
               {headerRight ?? (
-                <span className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[12px] font-semibold">
+                <span
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-[12px] font-semibold ${
+                    storageMode === 'ephemeral-tmp'
+                      ? 'bg-amber-50 border-amber-200 text-amber-700'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  }`}
+                >
                   <CheckCircle2 className="w-4 h-4" />
-                  Direct Atomic Sync Active
+                  {syncBadgeLabel}
                 </span>
               )}
             </div>

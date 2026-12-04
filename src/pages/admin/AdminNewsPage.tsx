@@ -23,7 +23,7 @@ function makeEmptyNews(): CmsNewsArticle {
     divisionName: '360 Management',
     brandId: '360',
     brandIds: ['360'],
-    logoUrl: '/assets/logo/360_Logo_-_Black_Text__PNG__a57518a5.png',
+    logoUrl: '/assets/logo/360_Logo_-_Horizontal_Cropped.png',
     publishedAt: new Date().toISOString().slice(0, 10),
     publishedLabel: new Date().toLocaleDateString('en-US', {
       year: 'numeric',
