@@ -354,7 +354,7 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.get('/robots.txt', async (_req, res) => {
+  app.get(['/robots.txt', '/api/robots.txt'], async (_req, res) => {
     await ensurePublicCmsLoaded();
     const cms = getPublicCmsPayload();
     const origin = (cms.settings.company.siteOrigin || 'https://360management.lk').replace(
@@ -372,12 +372,14 @@ export function createApiApp(): express.Express {
     if (extra) {
       lines.push('', extra);
     }
+    res.removeHeader('X-Robots-Tag');
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res.send(lines.join('\n') + '\n');
   });
 
-  // Enhanced XML Sitemap with lastmod + image tags reflecting every active brand and published news article
-  app.get('/sitemap.xml', async (_req, res) => {
+  // Enhanced XML Sitemap with lastmod + image tags reflecting every active brand, published news article, and custom SEO route
+  app.get(['/sitemap.xml', '/api/sitemap.xml'], async (_req, res) => {
     await ensurePublicCmsLoaded();
     const cms = getPublicCmsPayload();
     const origin = (cms.settings.company.siteOrigin || 'https://360management.lk').replace(
@@ -454,6 +456,19 @@ export function createApiApp(): express.Express {
       });
     }
 
+    for (const seo of cms.pageSeo) {
+      if (seo.robots?.toLowerCase().includes('noindex')) continue;
+      const pathStr = normalizeRoutePath(seo.canonicalPath || seo.routePath);
+      if (!pathStr || urlEntries.has(pathStr)) continue;
+      urlEntries.set(pathStr, {
+        priority: '0.7',
+        changefreq: 'monthly',
+        lastmod: todayDate,
+        image: resolveFullMedia(seo.ogImageUrl),
+        imageTitle: seo.metaTitle || seo.pageLabel,
+      });
+    }
+
     for (const brand of cms.brands) {
       if (brand.seo?.robots?.toLowerCase().includes('noindex')) continue;
       const pathStr = normalizeRoutePath(brand.seo?.canonicalPath || `/brands/${brand.slug}`);
@@ -494,7 +509,9 @@ export function createApiApp(): express.Express {
       })
       .join('\n');
 
+    res.removeHeader('X-Robots-Tag');
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res.send(`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">

@@ -19,6 +19,18 @@
   force = true
 
 [[redirects]]
+  from = "/sitemap.xml"
+  to = "/.netlify/functions/api/api/sitemap.xml"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/robots.txt"
+  to = "/.netlify/functions/api/api/robots.txt"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/login"
   to = "/login/index.html"
   status = 200
