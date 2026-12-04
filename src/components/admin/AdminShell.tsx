@@ -1,0 +1,238 @@
+import React, { useEffect, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import {
+  Building2,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  LayoutGrid,
+  LogOut,
+  Mail,
+  Menu,
+  SlidersHorizontal,
+  Users,
+  X,
+} from 'lucide-react';
+import { useAdminAuth } from '../../context/AdminAuthContext';
+import { BrandApertureMark } from '../BrandLoader';
+
+export interface AdminNavItem {
+  path: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
+  { path: '/overview', label: 'Overview', icon: LayoutGrid },
+  { path: '/site-pages', label: 'Site & Pages', icon: SlidersHorizontal },
+  { path: '/brands', label: 'Brands', icon: Layers },
+  { path: '/news', label: 'News & Journal', icon: FileText },
+  { path: '/clients', label: 'Clients & Feedbacks', icon: Building2 },
+  { path: '/seo', label: 'SEO & Routes', icon: Globe },
+  { path: '/enquiries', label: 'Enquiries', icon: Mail },
+  { path: '/media', label: 'Media Library', icon: ImageIcon },
+  { path: '/users', label: 'CMS Users', icon: Users },
+  { path: '/preview', label: 'Website Preview', icon: Eye },
+];
+
+interface AdminShellProps {
+  title: string;
+  subtitle?: string;
+  headerRight?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+export const AdminShell: React.FC<AdminShellProps> = ({
+  title,
+  subtitle,
+  headerRight,
+  children,
+}) => {
+  const { user, isChecking, bootstrap, refreshBootstrap, logout } = useAdminAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (user && !bootstrap) {
+      void refreshBootstrap(false);
+    }
+  }, [user, bootstrap, refreshBootstrap]);
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [location.pathname]);
+
+  if (isChecking) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#f6f7f9]">
+        <BrandApertureMark size={48} />
+        <p className="text-[13px] font-medium text-neutral-500">Loading CMS Portal...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  }
+
+  const publicSiteUrl =
+    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_PUBLIC_SITE_URL ||
+    bootstrap?.cms.settings.company.siteOrigin ||
+    'https://360management.lk';
+
+  const roleLabel =
+    user.role === 'super_admin'
+      ? 'Super Administrator'
+      : user.role === 'editor'
+        ? 'Content Editor'
+        : 'Read-Only Viewer';
+
+  const handleSignOut = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-white border-r border-neutral-200 select-none">
+      {/* Brand Lockup */}
+      <div className="px-5 pt-6 pb-4 border-b border-neutral-100">
+        <Link to="/overview" className="block">
+          <img
+            src="/assets/logo/360_Logo_-_Black_Text__PNG__a57518a5.png"
+            alt="360 Management"
+            className="h-9 w-auto object-contain"
+          />
+          <p className="mt-2.5 text-[10.5px] font-extrabold tracking-[0.12em] uppercase text-[#E51B2A]">
+            CMS BACKEND PORTAL
+          </p>
+        </Link>
+      </div>
+
+      {/* Dedicated Page Route Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+        {ADMIN_NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = location.pathname === item.path;
+          return (
+            <Link
+              key={item.path}
+              to={item.path}
+              className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13.5px] font-medium transition-all ${
+                isActive
+                  ? 'bg-[#E51B2A] text-white shadow-sm font-semibold'
+                  : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-900'
+              }`}
+            >
+              <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-neutral-500'}`} />
+              <span>{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+
+      {/* Footer User & Sign Out */}
+      <div className="p-4 border-t border-neutral-100 bg-neutral-50/70 space-y-2.5">
+        <div>
+          <p className="text-[12.5px] font-bold text-neutral-900 truncate">{roleLabel}</p>
+          <p className="text-[11px] text-neutral-500 truncate">{user.email}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <a
+            href={publicSiteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white text-[12px] font-medium text-neutral-700 hover:border-neutral-300"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Site
+          </a>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white text-[12px] font-medium text-neutral-700 hover:border-[#E51B2A] hover:text-[#E51B2A] transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#f6f7f9] text-neutral-900 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:block w-60 shrink-0 sticky top-0 h-screen">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Header + Slide Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="w-64 max-w-[82vw] h-full shadow-2xl">{sidebarContent}</div>
+          <div
+            className="flex-1 bg-black/50 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Mobile Bar */}
+        <div className="lg:hidden sticky top-0 z-30 bg-white border-b border-neutral-200 px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="w-9 h-9 rounded-lg border border-neutral-200 flex items-center justify-center text-neutral-700"
+              aria-label="Toggle CMS Navigation"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+            <span className="text-[14px] font-bold text-neutral-900">CMS Portal</span>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
+            <CheckCircle2 className="w-3.5 h-3.5" /> Live Sync
+          </span>
+        </div>
+
+        <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 max-w-[1380px] w-full mx-auto">
+          {/* Page Header */}
+          <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight">
+                {title}
+              </h1>
+              {subtitle && (
+                <p className="mt-1 text-[13.5px] text-neutral-500">{subtitle}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-3">
+              {headerRight ?? (
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[12px] font-semibold">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Direct Atomic Sync Active
+                </span>
+              )}
+            </div>
+          </div>
+
+          {!bootstrap ? (
+            <div className="py-20 flex flex-col items-center justify-center gap-3">
+              <BrandApertureMark size={48} />
+              <p className="text-[13px] font-medium text-neutral-500">Synchronizing CMS data...</p>
+            </div>
+          ) : (
+            children
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};
