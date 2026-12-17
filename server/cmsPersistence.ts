@@ -4,6 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { buildDefaultPublicCmsData } from '../src/data/defaultCmsState';
 import type {
+  AuditLogEntry,
   CmsPublicData,
   CmsUserAccount,
   EnquiryRecord,
@@ -20,6 +21,7 @@ export interface PersistedRuntimeState {
   enquiries: EnquiryRecord[];
   users: StoredCmsUser[];
   media: MediaLibraryItem[];
+  auditLogs?: AuditLogEntry[];
   rootAdminHash?: {
     email: string;
     fullName: string;
@@ -209,6 +211,7 @@ function createInitialState(): PersistedRuntimeState {
     enquiries: [],
     users: [],
     media: [],
+    auditLogs: [],
   };
 }
 
@@ -257,6 +260,7 @@ export function loadPersistedRuntimeState(): PersistedRuntimeState {
         enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : [],
         users: Array.isArray(parsed.users) ? parsed.users : [],
         media: Array.isArray(parsed.media) ? parsed.media : [],
+        auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs.slice(0, 200) : [],
         rootAdminHash: parsed.rootAdminHash,
       };
       return memoryState;
@@ -433,3 +437,21 @@ export function claimRootAdminPassword(params: {
     passwordHash,
   };
 }
+
+export function appendAuditLogEntry(
+  entry: Omit<AuditLogEntry, 'id' | 'timestampIso'>
+): AuditLogEntry {
+  const state = loadPersistedRuntimeState();
+  const fullEntry: AuditLogEntry = {
+    id: `log-${crypto.randomUUID().slice(0, 8)}`,
+    timestampIso: new Date().toISOString(),
+    ...entry,
+  };
+  const nextLogs = [fullEntry, ...(state.auditLogs ?? [])].slice(0, 200);
+  savePersistedRuntimeState({
+    ...state,
+    auditLogs: nextLogs,
+  });
+  return fullEntry;
+}
+

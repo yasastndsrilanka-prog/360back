@@ -8,9 +8,12 @@ import {
   ensurePublicCmsLoaded,
   getFullCmsState,
   getPublicCmsPayload,
+  invalidateCmsReadCaches,
+  mergePublicCmsWithDefaults,
   updatePersistedCmsState,
 } from './store';
 import {
+  appendAuditLogEntry,
   claimRootAdminPassword,
   deleteUploadedMediaLocally,
   getAllMediaLibraryItems,
@@ -62,7 +65,9 @@ import {
   uploadMediaToSupabaseStorage,
 } from './supabaseServer';
 import { normalizeRoutePath, sanitizeSafeUrl, sanitizeSlug } from '../src/utils/cmsHelpers';
+import { validateBackupPayload } from '../src/utils/cmsAnalytics';
 import type {
+  AuditLogEntry,
   BrandCategoryEntity,
   CmsBrandEntity,
   CmsNewsArticle,
@@ -214,7 +219,7 @@ export function createApiApp(): express.Express {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -225,7 +230,53 @@ export function createApiApp(): express.Express {
     }
     next();
   });
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '6mb' }));
+
+  // CSRF safeguard for state-changing admin routes when authenticated via cookie
+  app.use('/api/admin', (req, res, next) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      next();
+      return;
+    }
+    const authHeader = String(req.headers.authorization || '');
+    const xRequestedWith = String(req.headers['x-requested-with'] || '');
+    if (authHeader.startsWith('Bearer ') || xRequestedWith === 'XMLHttpRequest') {
+      next();
+      return;
+    }
+    const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    if (origin && host) {
+      try {
+        const parsedOrigin = new URL(origin);
+        if (parsedOrigin.host === host || allowedOrigins.has(origin)) {
+          next();
+          return;
+        }
+      } catch {
+        // Fall through to reject
+      }
+    }
+    res.status(403).json({ error: 'Cross-site state-changing request blocked.' });
+  });
+
+  function logAdminAction(
+    req: AuthenticatedAdminRequest,
+    module: AuditLogEntry['module'],
+    action: AuditLogEntry['action'],
+    summary: string
+  ): void {
+    const actor = req.adminUser;
+    if (!actor) return;
+    appendAuditLogEntry({
+      actorEmail: actor.email,
+      actorName: actor.fullName,
+      actorRole: actor.role,
+      module,
+      action,
+      summary: summary.slice(0, 180),
+    });
+  }
 
   /* ------------------------------------------------------------------------ */
   /* PUBLIC READ-ONLY, SITEMAP, ROBOTS & ENQUIRY ROUTES                       */
@@ -699,6 +750,77 @@ ${xmlRows}
     });
   });
 
+  app.post(
+    '/api/admin/auth/change-password',
+    requireAdminAuth(),
+    async (req: AuthenticatedAdminRequest, res) => {
+      await ensureAuthBackupHydrated();
+      const actor = req.adminUser!;
+      const body = (req.body ?? {}) as { currentPassword?: string; newPassword?: string };
+      const currentPassword = String(body.currentPassword || '');
+      const newPassword = String(body.newPassword || '');
+
+      if (!currentPassword || newPassword.length < 8) {
+        res.status(400).json({
+          error: 'Current password is required and new password must be at least 8 characters.',
+        });
+        return;
+      }
+
+      const envCfg = getEnvAdminConfig();
+      const state = loadPersistedRuntimeState();
+
+      if (actor.sub === 'root-admin') {
+        if (envCfg && !state.rootAdminHash) {
+          res.status(400).json({
+            error:
+              'Root administrator password is managed via server environment variable (CMS_ADMIN_PASSWORD).',
+          });
+          return;
+        }
+        if (
+          !state.rootAdminHash ||
+          !verifyPasswordHash(currentPassword, state.rootAdminHash.passwordHash)
+        ) {
+          res.status(401).json({ error: 'Current password is incorrect.' });
+          return;
+        }
+        const nextState = updatePersistedCmsState((curr) => ({
+          ...curr,
+          rootAdminHash: curr.rootAdminHash
+            ? { ...curr.rootAdminHash, passwordHash: hashPassword(newPassword) }
+            : curr.rootAdminHash,
+        }));
+        await syncAdminAuthBackupToSupabase({
+          rootAdminHash: nextState.rootAdminHash,
+          users: nextState.users,
+        });
+        logAdminAction(req, 'auth', 'password', 'Updated Root Administrator password');
+        res.json({ ok: true });
+        return;
+      }
+
+      const targetUser = state.users.find((u) => u.id === actor.sub);
+      if (!targetUser || !verifyPasswordHash(currentPassword, targetUser.passwordHash)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+
+      const nextState = updatePersistedCmsState((curr) => ({
+        ...curr,
+        users: curr.users.map((u) =>
+          u.id === actor.sub ? { ...u, passwordHash: hashPassword(newPassword) } : u
+        ),
+      }));
+      await syncAdminAuthBackupToSupabase({
+        rootAdminHash: nextState.rootAdminHash,
+        users: nextState.users,
+      });
+      logAdminAction(req, 'auth', 'password', `Updated own password (${actor.email})`);
+      res.json({ ok: true });
+    }
+  );
+
   /* ------------------------------------------------------------------------ */
   /* PROTECTED CMS ADMIN PORTAL ROUTES                                        */
   /* ------------------------------------------------------------------------ */
@@ -745,6 +867,7 @@ ${xmlRows}
       enquiries: mergedEnquiries,
       media: getAllMediaLibraryItems(cloudMedia),
       users: [rootAdminEntry, ...state.users.map(sanitizeUserAccount)],
+      auditLogs: (state.auditLogs ?? []).slice(0, 80),
       storageMode,
       supabaseStatus,
     });
@@ -810,6 +933,7 @@ ${xmlRows}
       );
 
       await syncSettingsToSupabase(updatedSettings);
+      logAdminAction(req as AuthenticatedAdminRequest, 'settings', 'update', 'Updated site settings & page content');
       res.json({ settings: updatedSettings });
     }
   );
@@ -942,6 +1066,7 @@ ${xmlRows}
     );
 
     await syncBrandToSupabase(saved);
+    logAdminAction(req as AuthenticatedAdminRequest, 'brands', 'update', `Saved brand "${saved.name}"`);
     res.status(201).json({ brand: saved });
   });
 
@@ -961,6 +1086,7 @@ ${xmlRows}
         { bumpCmsTimestamp: true }
       );
       await deleteBrandFromSupabase(id);
+      logAdminAction(req as AuthenticatedAdminRequest, 'brands', 'delete', `Deleted brand (${id})`);
       res.json({ deleted: true });
     }
   );
@@ -1106,6 +1232,7 @@ ${xmlRows}
     );
 
     await syncNewsToSupabase(saved);
+    logAdminAction(req as AuthenticatedAdminRequest, 'news', 'update', `Saved article "${saved.title}"`);
     res.status(201).json({ article: saved });
   });
 
@@ -1125,6 +1252,7 @@ ${xmlRows}
         { bumpCmsTimestamp: true }
       );
       await deleteNewsFromSupabase(id);
+      logAdminAction(req as AuthenticatedAdminRequest, 'news', 'delete', `Deleted article (${id})`);
       res.json({ deleted: true });
     }
   );
@@ -1167,6 +1295,7 @@ ${xmlRows}
       { bumpCmsTimestamp: true }
     );
     await syncClientToSupabase(saved);
+    logAdminAction(req as AuthenticatedAdminRequest, 'clients', 'update', `Saved client "${saved.name}"`);
     res.status(201).json({ client: saved });
   });
 
@@ -1186,6 +1315,7 @@ ${xmlRows}
         { bumpCmsTimestamp: true }
       );
       await deleteClientFromSupabase(id);
+      logAdminAction(req as AuthenticatedAdminRequest, 'clients', 'delete', `Deleted client (${id})`);
       res.json({ deleted: true });
     }
   );
@@ -1238,6 +1368,12 @@ ${xmlRows}
         { bumpCmsTimestamp: true }
       );
       await syncFeedbackToSupabase(saved);
+      logAdminAction(
+        req as AuthenticatedAdminRequest,
+        'feedbacks',
+        'update',
+        `Saved client feedback from "${saved.company}"`
+      );
       res.status(201).json({ feedback: saved });
     }
   );
@@ -1258,6 +1394,7 @@ ${xmlRows}
         { bumpCmsTimestamp: true }
       );
       await deleteFeedbackFromSupabase(id);
+      logAdminAction(req as AuthenticatedAdminRequest, 'feedbacks', 'delete', `Deleted feedback (${id})`);
       res.json({ deleted: true });
     }
   );
@@ -1292,6 +1429,7 @@ ${xmlRows}
       { bumpCmsTimestamp: true }
     );
     await syncSeoToSupabase(saved);
+    logAdminAction(req as AuthenticatedAdminRequest, 'seo', 'update', `Saved SEO route ${saved.routePath}`);
     res.status(201).json({ seo: saved });
   });
 
@@ -1311,6 +1449,7 @@ ${xmlRows}
         { bumpCmsTimestamp: true }
       );
       await deleteSeoFromSupabase(id);
+      logAdminAction(req as AuthenticatedAdminRequest, 'seo', 'delete', `Deleted SEO route (${id})`);
       res.json({ deleted: true });
     }
   );
@@ -1355,7 +1494,7 @@ ${xmlRows}
     async (req, res) => {
       const id = String(req.params.id);
       const body = (req.body ?? {}) as { status?: EnquiryRecord['status']; notes?: string };
-      let updated: EnquiryRecord | null = null;
+      let updated = null as EnquiryRecord | null;
 
       updatePersistedCmsState((curr) => ({
         ...curr,
@@ -1376,8 +1515,80 @@ ${xmlRows}
         return;
       }
 
-      await updateEnquiryInSupabase(updated);
-      res.json({ enquiry: updated });
+      const savedEnquiry: EnquiryRecord = updated;
+      await updateEnquiryInSupabase(savedEnquiry);
+      logAdminAction(
+        req as AuthenticatedAdminRequest,
+        'enquiries',
+        'update',
+        `Updated enquiry ${savedEnquiry.referenceId} (${savedEnquiry.status})`
+      );
+      res.json({ enquiry: savedEnquiry });
+    }
+  );
+
+  app.post(
+    '/api/admin/enquiries/bulk',
+    requireAdminAuth(['super_admin', 'editor']),
+    async (req, res) => {
+      const body = (req.body ?? {}) as {
+        action?: 'status' | 'delete';
+        ids?: string[];
+        status?: EnquiryRecord['status'];
+      };
+      const ids = Array.isArray(body.ids)
+        ? Array.from(new Set(body.ids.map((v) => String(v).trim()).filter(Boolean))).slice(0, 100)
+        : [];
+      if (ids.length === 0) {
+        res.status(400).json({ error: 'Select at least one enquiry.' });
+        return;
+      }
+
+      const idSet = new Set(ids);
+      if (body.action === 'delete') {
+        updatePersistedCmsState((curr) => ({
+          ...curr,
+          enquiries: curr.enquiries.filter((e) => !idSet.has(e.id)),
+        }));
+        await Promise.all(ids.map((id) => deleteEnquiryFromSupabase(id)));
+        logAdminAction(
+          req as AuthenticatedAdminRequest,
+          'enquiries',
+          'bulk',
+          `Deleted ${ids.length} enquiries`
+        );
+        res.json({ affected: ids.length });
+        return;
+      }
+
+      if (
+        body.action === 'status' &&
+        (body.status === 'new' || body.status === 'in_review' || body.status === 'resolved')
+      ) {
+        const nextStatus = body.status;
+        const updatedList: EnquiryRecord[] = [];
+        const nowIso = new Date().toISOString();
+        updatePersistedCmsState((curr) => ({
+          ...curr,
+          enquiries: curr.enquiries.map((e) => {
+            if (!idSet.has(e.id)) return e;
+            const next = { ...e, status: nextStatus, updatedAtIso: nowIso };
+            updatedList.push(next);
+            return next;
+          }),
+        }));
+        await Promise.all(updatedList.map((item) => updateEnquiryInSupabase(item)));
+        logAdminAction(
+          req as AuthenticatedAdminRequest,
+          'enquiries',
+          'bulk',
+          `Set ${updatedList.length} enquiries to ${nextStatus.replace('_', ' ')}`
+        );
+        res.json({ affected: updatedList.length });
+        return;
+      }
+
+      res.status(400).json({ error: 'Invalid bulk enquiry action.' });
     }
   );
 
@@ -1391,6 +1602,7 @@ ${xmlRows}
         enquiries: curr.enquiries.filter((e) => e.id !== id),
       }));
       await deleteEnquiryFromSupabase(id);
+      logAdminAction(req as AuthenticatedAdminRequest, 'enquiries', 'delete', `Deleted enquiry (${id})`);
       res.json({ deleted: true });
     }
   );
@@ -1429,6 +1641,12 @@ ${xmlRows}
           });
           if (cloudItem) {
             recordMediaLibraryItem(cloudItem);
+            logAdminAction(
+              req as AuthenticatedAdminRequest,
+              'media',
+              'create',
+              `Uploaded media "${cloudItem.name}" to cloud`
+            );
             res.status(201).json({ item: cloudItem, storageTarget: 'supabase' });
             return;
           }
@@ -1439,6 +1657,12 @@ ${xmlRows}
             buffer: file.buffer,
             folder,
           });
+          logAdminAction(
+            req as AuthenticatedAdminRequest,
+            'media',
+            'create',
+            `Uploaded media "${item.name}"`
+          );
           res.status(201).json({
             item,
             storageTarget: isProjectUploadsWritable() ? 'local-disk' : 'ephemeral-tmp',
@@ -1449,6 +1673,40 @@ ${xmlRows}
             .json({ error: saveErr instanceof Error ? saveErr.message : 'Upload error.' });
         }
       });
+    }
+  );
+
+  app.post(
+    '/api/admin/media/bulk-delete',
+    requireAdminAuth(['super_admin', 'editor']),
+    async (req, res) => {
+      const body = (req.body ?? {}) as { ids?: string[] };
+      const ids = Array.isArray(body.ids)
+        ? Array.from(new Set(body.ids.map((v) => String(v).trim()).filter(Boolean))).slice(0, 60)
+        : [];
+      if (ids.length === 0) {
+        res.status(400).json({ error: 'Select at least one media item to delete.' });
+        return;
+      }
+
+      const allMedia = getAllMediaLibraryItems(await listMediaFromSupabaseStorage());
+      let deletedCount = 0;
+      for (const id of ids) {
+        const target = allMedia.find((m) => m.id === id);
+        const localRes = deleteUploadedMediaLocally(id);
+        let cloudDeleted = false;
+        if (target && /^https?:\/\//i.test(target.url)) {
+          cloudDeleted = await deleteMediaFromSupabaseStorage(target.url);
+        }
+        if (localRes.deleted || cloudDeleted) deletedCount += 1;
+      }
+      logAdminAction(
+        req as AuthenticatedAdminRequest,
+        'media',
+        'bulk',
+        `Deleted ${deletedCount} media assets`
+      );
+      res.json({ deletedCount });
     }
   );
 
@@ -1464,6 +1722,12 @@ ${xmlRows}
       if (target && /^https?:\/\//i.test(target.url)) {
         cloudDeleted = await deleteMediaFromSupabaseStorage(target.url);
       }
+      logAdminAction(
+        req as AuthenticatedAdminRequest,
+        'media',
+        'delete',
+        `Deleted media asset "${target?.name || id}"`
+      );
       res.json({ deleted: localRes.deleted || cloudDeleted });
     }
   );
@@ -1605,8 +1869,90 @@ ${xmlRows}
       rootAdminHash: nextState.rootAdminHash,
       users: nextState.users,
     });
+    logAdminAction(
+      req as AuthenticatedAdminRequest,
+      'users',
+      'delete',
+      `Deleted CMS user (${id})`
+    );
     res.json({ deleted: true });
   });
+
+  /* ------------------------ BACKUP EXPORT & RESTORE ----------------------- */
+
+  app.get(
+    '/api/admin/backup/export',
+    requireAdminAuth(['super_admin']),
+    async (req: AuthenticatedAdminRequest, res) => {
+      const { cms } = await ensureAdminCmsLoaded(false);
+      const state = loadPersistedRuntimeState();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const payload = {
+        schemaVersion: 1,
+        exportedAtIso: new Date().toISOString(),
+        exportedBy: req.adminUser?.email || 'super_admin',
+        cms,
+        enquiries: state.enquiries,
+      };
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="360-cms-backup-${stamp}.json"`
+      );
+      res.send(JSON.stringify(payload, null, 2));
+    }
+  );
+
+  app.post(
+    '/api/admin/backup/import',
+    requireAdminAuth(['super_admin']),
+    async (req: AuthenticatedAdminRequest, res) => {
+      const validation = validateBackupPayload(req.body);
+      if (!validation.ok) {
+        res.status(400).json({ error: validation.error });
+        return;
+      }
+
+      const mergedCms = mergePublicCmsWithDefaults(validation.cms);
+      updatePersistedCmsState(
+        (curr) => ({
+          ...curr,
+          cms: mergedCms,
+        }),
+        { bumpCmsTimestamp: true }
+      );
+      invalidateCmsReadCaches(false);
+
+      // Best-effort sync to Supabase if write-configured
+      await syncSettingsToSupabase(mergedCms.settings);
+      await Promise.all([
+        ...mergedCms.brandCategories.map((c) => syncBrandCategoryToSupabase(c)),
+        ...mergedCms.brands.map((b) => syncBrandToSupabase(b)),
+        ...mergedCms.newsCategories.map((c) => syncNewsCategoryToSupabase(c)),
+        ...mergedCms.news.map((n) => syncNewsToSupabase(n)),
+        ...mergedCms.clients.map((c) => syncClientToSupabase(c)),
+        ...mergedCms.feedbacks.map((f) => syncFeedbackToSupabase(f)),
+        ...mergedCms.pageSeo.map((s) => syncSeoToSupabase(s)),
+      ]);
+
+      logAdminAction(
+        req,
+        'backup',
+        'restore',
+        `Restored CMS backup (${mergedCms.brands.length} brands, ${mergedCms.news.length} articles, ${mergedCms.clients.length} clients)`
+      );
+      res.json({
+        restored: true,
+        counts: {
+          brands: mergedCms.brands.length,
+          news: mergedCms.news.length,
+          clients: mergedCms.clients.length,
+          feedbacks: mergedCms.feedbacks.length,
+          pageSeo: mergedCms.pageSeo.length,
+        },
+      });
+    }
+  );
 
   // Catch any unknown /api/* route as strict JSON 404
   app.use('/api', (_req, res) => {

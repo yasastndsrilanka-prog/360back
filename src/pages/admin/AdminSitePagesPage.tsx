@@ -15,6 +15,7 @@ type SubTabKey =
   | 'stats_workflow'
   | 'page_heroes'
   | 'about_leadership'
+  | 'enquiry_sections'
   | 'contact_whatsapp';
 
 const SUB_TABS: Array<{ key: SubTabKey; label: string }> = [
@@ -25,11 +26,13 @@ const SUB_TABS: Array<{ key: SubTabKey; label: string }> = [
   { key: 'stats_workflow', label: 'Stats & Workflow' },
   { key: 'page_heroes', label: 'All Page Heroes' },
   { key: 'about_leadership', label: 'About Us & Leadership' },
+  { key: 'enquiry_sections', label: 'Enquiry Form & Labels' },
   { key: 'contact_whatsapp', label: 'Contact, WhatsApp & Socials' },
 ];
 
 export const AdminSitePagesPage: React.FC = () => {
-  const { bootstrap, refreshBootstrap } = useAdminAuth();
+  const { user, bootstrap, refreshBootstrap } = useAdminAuth();
+  const canEdit = user?.role !== 'viewer';
   const [activeTab, setActiveTab] = useState<SubTabKey>('home_hero');
   const [draft, setDraft] = useState<SiteSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -64,15 +67,17 @@ export const AdminSitePagesPage: React.FC = () => {
       title="Site Content, Page Heroes & Global Settings"
       subtitle="Customize headlines, hero banners, Watch Our Story media, WhatsApp bubbles, contact info, and social links."
       headerRight={
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving || !draft}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#E51B2A] hover:bg-[#c81523] text-white text-[13.5px] font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
-        >
-          <Save className="w-4 h-4" />
-          {saving ? 'Saving...' : 'Save Changes'}
-        </button>
+        canEdit ? (
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={saving || !draft}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#E51B2A] hover:bg-[#c81523] text-white text-[13.5px] font-semibold shadow-sm transition-colors disabled:opacity-60 cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? 'Saving...' : 'Save Changes'}
+          </button>
+        ) : undefined
       }
     >
       {notice && (
@@ -747,6 +752,170 @@ export const AdminSitePagesPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-5">
+            <h2 className="text-[17px] font-bold text-neutral-900">
+              Corporate Operating Model & Three Pillars
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Model Eyebrow
+                </label>
+                <input
+                  type="text"
+                  value={draft.aboutPage.modelEyebrow}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, modelEyebrow: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Model Title Prefix
+                </label>
+                <input
+                  type="text"
+                  value={draft.aboutPage.modelTitlePrefix}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, modelTitlePrefix: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Model Title Highlight (Red)
+                </label>
+                <input
+                  type="text"
+                  value={draft.aboutPage.modelTitleHighlight}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, modelTitleHighlight: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px]"
+                />
+              </div>
+            </div>
+            <RichTextInput
+              label="Operating Model Description"
+              value={draft.aboutPage.modelDescription}
+              onChange={(val) =>
+                setDraft({
+                  ...draft,
+                  aboutPage: { ...draft.aboutPage, modelDescription: val },
+                })
+              }
+              rows={2}
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="rounded-xl border border-neutral-200 p-3.5 space-y-2">
+                <input
+                  type="text"
+                  value={draft.aboutPage.purposeTitle}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, purposeTitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-[13px] font-bold"
+                />
+                <textarea
+                  rows={3}
+                  value={draft.aboutPage.purposeBody}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, purposeBody: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-[12.5px]"
+                />
+              </div>
+              <div className="rounded-xl border border-neutral-200 p-3.5 space-y-2">
+                <input
+                  type="text"
+                  value={draft.aboutPage.structureTitle}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, structureTitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-[13px] font-bold"
+                />
+                <textarea
+                  rows={3}
+                  value={draft.aboutPage.structureBody}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, structureBody: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-[12.5px]"
+                />
+              </div>
+              <div className="rounded-xl border border-neutral-200 p-3.5 space-y-2">
+                <input
+                  type="text"
+                  value={draft.aboutPage.standardTitle}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, standardTitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-[13px] font-bold"
+                />
+                <textarea
+                  rows={3}
+                  value={draft.aboutPage.standardBody}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      aboutPage: { ...draft.aboutPage, standardBody: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-2.5 py-1.5 text-[12.5px]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                Corporate Journey Paragraphs (One paragraph per line)
+              </label>
+              <textarea
+                rows={4}
+                value={(draft.aboutPage.journeyParagraphs ?? []).join('\n')}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    aboutPage: {
+                      ...draft.aboutPage,
+                      journeyParagraphs: e.target.value
+                        .split('\n')
+                        .filter((line) => line.trim().length > 0),
+                    },
+                  })
+                }
+                className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px]"
+              />
+            </div>
+          </div>
+
           <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-[17px] font-bold text-neutral-900">Executive Leadership Team</h2>
@@ -864,10 +1033,195 @@ export const AdminSitePagesPage: React.FC = () => {
         </div>
       )}
 
+      {draft && activeTab === 'enquiry_sections' && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-4">
+            <h2 className="text-[17px] font-bold text-neutral-900">
+              Public Contact & Enquiry Form Configuration
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Form Eyebrow
+                </label>
+                <input
+                  type="text"
+                  value={draft.enquiryForm.eyebrow}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enquiryForm: { ...draft.enquiryForm, eyebrow: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Section Heading
+                </label>
+                <input
+                  type="text"
+                  value={draft.enquiryForm.heading}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enquiryForm: { ...draft.enquiryForm, heading: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Card Title
+                </label>
+                <input
+                  type="text"
+                  value={draft.enquiryForm.cardTitle}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enquiryForm: { ...draft.enquiryForm, cardTitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Submit Button Label
+                </label>
+                <input
+                  type="text"
+                  value={draft.enquiryForm.submitLabel}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enquiryForm: { ...draft.enquiryForm, submitLabel: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Card Subtitle
+                </label>
+                <input
+                  type="text"
+                  value={draft.enquiryForm.cardSubtitle}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enquiryForm: { ...draft.enquiryForm, cardSubtitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Enquiry Recipient Email
+                </label>
+                <input
+                  type="email"
+                  value={draft.enquiryForm.recipientEmail}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enquiryForm: { ...draft.enquiryForm, recipientEmail: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Service / Requirement Dropdown Options (One per line)
+                </label>
+                <textarea
+                  rows={5}
+                  value={(draft.enquiryForm.requirementOptions ?? []).join('\n')}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      enquiryForm: {
+                        ...draft.enquiryForm,
+                        requirementOptions: e.target.value
+                          .split('\n')
+                          .filter((line) => line.trim().length > 0),
+                      },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13px]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-4">
+            <h2 className="text-[17px] font-bold text-neutral-900">
+              Clients & Feedbacks Section Headings
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Clients Heading Prefix
+                </label>
+                <input
+                  type="text"
+                  value={draft.clientsSection.headingPrefix}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      clientsSection: { ...draft.clientsSection, headingPrefix: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Clients Heading Highlight (Red)
+                </label>
+                <input
+                  type="text"
+                  value={draft.clientsSection.headingHighlight}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      clientsSection: { ...draft.clientsSection, headingHighlight: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Feedbacks Section Title
+                </label>
+                <input
+                  type="text"
+                  value={draft.feedbacksSection.title}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      feedbacksSection: { ...draft.feedbacksSection, title: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {draft && activeTab === 'contact_whatsapp' && (
         <div className="space-y-6">
           <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-4">
-            <h2 className="text-[17px] font-bold text-neutral-900">Corporate Contact & Origin</h2>
+            <h2 className="text-[17px] font-bold text-neutral-900">Corporate Contact, Hours & Footer</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
@@ -933,6 +1287,64 @@ export const AdminSitePagesPage: React.FC = () => {
                   value={draft.company.address}
                   onChange={(e) =>
                     setDraft({ ...draft, company: { ...draft.company, address: e.target.value } })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Legal Entity Name
+                </label>
+                <input
+                  type="text"
+                  value={draft.company.legalName}
+                  onChange={(e) =>
+                    setDraft({ ...draft, company: { ...draft.company, legalName: e.target.value } })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Office Hours
+                </label>
+                <input
+                  type="text"
+                  value={draft.company.officeHours}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      company: { ...draft.company, officeHours: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Brand Tagline
+                </label>
+                <input
+                  type="text"
+                  value={draft.company.tagline}
+                  onChange={(e) =>
+                    setDraft({ ...draft, company: { ...draft.company, tagline: e.target.value } })
+                  }
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
+                  Footer Copyright Text
+                </label>
+                <input
+                  type="text"
+                  value={draft.company.copyrightText}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      company: { ...draft.company, copyrightText: e.target.value },
+                    })
                   }
                   className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
                 />

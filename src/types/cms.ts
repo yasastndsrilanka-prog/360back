@@ -303,3 +303,34 @@ export interface CmsPublicData {
   pageSeo: PageSeoRecord[];
   updatedAtIso: string;
 }
+
+export interface AuditLogEntry {
+  id: string;
+  timestampIso: string;
+  actorEmail: string;
+  actorName: string;
+  actorRole: CmsUserAccount['role'];
+  module:
+    | 'settings'
+    | 'brands'
+    | 'news'
+    | 'clients'
+    | 'feedbacks'
+    | 'seo'
+    | 'enquiries'
+    | 'media'
+    | 'users'
+    | 'backup'
+    | 'auth';
+  action: 'create' | 'update' | 'delete' | 'bulk' | 'restore' | 'password';
+  summary: string;
+}
+
+export interface CmsBackupPayload {
+  schemaVersion: number;
+  exportedAtIso: string;
+  exportedBy: string;
+  cms: CmsPublicData;
+  enquiries?: EnquiryRecord[];
+}
+

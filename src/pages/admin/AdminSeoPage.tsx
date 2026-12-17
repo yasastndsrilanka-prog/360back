@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ExternalLink,
@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AdminShell } from '../../components/admin/AdminShell';
+import { ConfirmModal } from '../../components/admin/ConfirmModal';
 import { ImageFieldControl } from '../../components/admin/ImageFieldControl';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
@@ -19,10 +20,12 @@ import {
   upsertPageSeoRoute,
 } from '../../services/cmsAdminApi';
 import type { PageSeoRecord, SeoIntegrationConfig } from '../../types/cms';
+import { evaluateSeoLengths } from '../../utils/cmsAnalytics';
 import { extractSiteVerificationToken, normalizeRoutePath } from '../../utils/cmsHelpers';
 
 export const AdminSeoPage: React.FC = () => {
-  const { bootstrap, refreshBootstrap } = useAdminAuth();
+  const { user, bootstrap, refreshBootstrap } = useAdminAuth();
+  const canEdit = user?.role !== 'viewer';
   const routes = bootstrap?.cms.pageSeo ?? [];
   const brands = bootstrap?.cms.brands ?? [];
   const articles = bootstrap?.cms.news ?? [];
@@ -32,6 +35,7 @@ export const AdminSeoPage: React.FC = () => {
   const [draft, setDraft] = useState<PageSeoRecord | null>(null);
   const [savingGlobal, setSavingGlobal] = useState(false);
   const [savingRoute, setSavingRoute] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [previewKind, setPreviewKind] = useState<'sitemap' | 'robots' | null>(null);
   const [previewText, setPreviewText] = useState('');
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -46,14 +50,23 @@ export const AdminSeoPage: React.FC = () => {
 
   useEffect(() => {
     if (routes.length > 0 && !selectedId) {
-      setSelectedId(routes[0].id);
-      setDraft(structuredClone(routes[0]));
+      const paramId =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('select')
+          : null;
+      const target = (paramId && routes.find((r) => r.id === paramId)) || routes[0];
+      setSelectedId(target.id);
+      setDraft(structuredClone(target));
     }
   }, [routes, selectedId]);
 
-  const siteOrigin = (bootstrap?.cms.settings.company.siteOrigin || 'https://360management.lk').replace(
-    /\/+$/,
-    ''
+  const siteOrigin = (
+    bootstrap?.cms.settings.company.siteOrigin || 'https://360management.lk'
+  ).replace(/\/+$/, '');
+
+  const seoMeter = useMemo(
+    () => evaluateSeoLengths(draft?.metaTitle || '', draft?.metaDescription || ''),
+    [draft?.metaTitle, draft?.metaDescription]
   );
 
   const loadEndpointPreview = async (kind: 'sitemap' | 'robots') => {
@@ -82,7 +95,7 @@ export const AdminSeoPage: React.FC = () => {
   };
 
   const handleSaveGoogleIntegration = async () => {
-    if (!seoConfig || !bootstrap?.cms.settings) return;
+    if (!seoConfig || !bootstrap?.cms.settings || !canEdit) return;
     setSavingGlobal(true);
     setNotice('');
     setError('');
@@ -112,7 +125,7 @@ export const AdminSeoPage: React.FC = () => {
   };
 
   const handleSaveRoute = async () => {
-    if (!draft) return;
+    if (!draft || !canEdit) return;
     setSavingRoute(true);
     setNotice('');
     setError('');
@@ -129,14 +142,39 @@ export const AdminSeoPage: React.FC = () => {
     }
   };
 
+  const handleConfirmDeleteRoute = async () => {
+    if (!draft || !canEdit) return;
+    setSavingRoute(true);
+    setError('');
+    setNotice('');
+    try {
+      await deletePageSeoRoute(draft.id);
+      await refreshBootstrap(true);
+      setConfirmDeleteOpen(false);
+      setNotice(`Removed SEO route "${draft.routePath}".`);
+      setSelectedId('');
+      setDraft(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete SEO route.');
+    } finally {
+      setSavingRoute(false);
+    }
+  };
+
+  const statusTone = (status: 'empty' | 'short' | 'optimal' | 'long') => {
+    if (status === 'optimal') return 'text-emerald-700';
+    if (status === 'empty' || status === 'long') return 'text-[#E51B2A]';
+    return 'text-amber-700';
+  };
+
   return (
     <AdminShell
       title="SEO, Google Verification & Sitemap Routes"
-      subtitle="Configure Google Search Console verification, Bing verification, GA4, robots.txt directives, per-page keywords, and Social Share (og:image) photos."
+      subtitle="Configure Google Search Console, robots.txt, live XML sitemap, SERP/social previews, and per-page metadata."
     >
       {notice && (
         <div className="mb-4 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[13px] font-medium flex items-center gap-2">
-          <Check className="w-4 h-4" /> {notice}
+          <Check className="w-4 h-4 shrink-0" /> {notice}
         </div>
       )}
       {error && (
@@ -155,20 +193,21 @@ export const AdminSeoPage: React.FC = () => {
                 Google Search Console &amp; Robots.txt Configuration
               </h2>
               <p className="text-[12px] text-neutral-500 mt-0.5">
-                Paste your Google Search Console verification token or the full{' '}
-                <code>&lt;meta name=&quot;google-site-verification&quot; ... /&gt;</code> tag, plus
-                optional <code>robots.txt</code> rules.
+                Paste your Google Search Console verification token or meta tag, plus optional{' '}
+                <code>robots.txt</code> rules.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleSaveGoogleIntegration}
-              disabled={savingGlobal}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#E51B2A] hover:bg-[#c81523] text-white text-[12.5px] font-semibold cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingGlobal ? 'Saving...' : 'Save SEO & Robots Settings'}
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => void handleSaveGoogleIntegration()}
+                disabled={savingGlobal}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#E51B2A] hover:bg-[#c81523] text-white text-[12.5px] font-semibold cursor-pointer disabled:opacity-60"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingGlobal ? 'Saving...' : 'Save SEO & Robots Settings'}
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -178,12 +217,13 @@ export const AdminSeoPage: React.FC = () => {
               </label>
               <input
                 type="text"
+                disabled={!canEdit}
                 value={seoConfig.googleSiteVerification}
                 onChange={(e) =>
                   setSeoConfig({ ...seoConfig, googleSiteVerification: e.target.value })
                 }
                 placeholder="e.g. abc123XYZ... or full <meta ...> tag"
-                className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px]"
+                className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px] disabled:bg-neutral-50"
               />
             </div>
             <div>
@@ -192,12 +232,13 @@ export const AdminSeoPage: React.FC = () => {
               </label>
               <input
                 type="text"
+                disabled={!canEdit}
                 value={seoConfig.bingSiteVerification || ''}
                 onChange={(e) =>
                   setSeoConfig({ ...seoConfig, bingSiteVerification: e.target.value })
                 }
                 placeholder="msvalidate.01 token"
-                className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px]"
+                className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px] disabled:bg-neutral-50"
               />
             </div>
             <div>
@@ -206,12 +247,13 @@ export const AdminSeoPage: React.FC = () => {
               </label>
               <input
                 type="text"
+                disabled={!canEdit}
                 value={seoConfig.googleAnalyticsId || ''}
                 onChange={(e) =>
                   setSeoConfig({ ...seoConfig, googleAnalyticsId: e.target.value })
                 }
                 placeholder="G-XXXXXXXXXX"
-                className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px]"
+                className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[13px] disabled:bg-neutral-50"
               />
             </div>
           </div>
@@ -222,10 +264,11 @@ export const AdminSeoPage: React.FC = () => {
             </label>
             <textarea
               rows={3}
+              disabled={!canEdit}
               value={seoConfig.robotsTxtExtra || ''}
               onChange={(e) => setSeoConfig({ ...seoConfig, robotsTxtExtra: e.target.value })}
               placeholder={'# Example custom rules appended to /robots.txt\nDisallow: /private-drafts/'}
-              className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[12.5px] font-mono"
+              className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-[12.5px] font-mono disabled:bg-neutral-50"
             />
           </div>
 
@@ -235,10 +278,10 @@ export const AdminSeoPage: React.FC = () => {
                 <p className="font-bold text-neutral-800">
                   Live XML Sitemap &amp; Robots.txt Endpoints
                 </p>
-                <p className="text-neutral-500">
+                <p className="text-neutral-500 tabular-nums">
                   Indexed URLs in Sitemap:{' '}
-                  <strong>{6 + brands.length + articles.length}</strong> (Core Pages + {brands.length}{' '}
-                  Brands + {articles.length} News Articles with Images)
+                  <strong>{6 + brands.length + articles.length}</strong> (Core Pages +{' '}
+                  {brands.length} Brands + {articles.length} News Articles)
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -301,34 +344,36 @@ export const AdminSeoPage: React.FC = () => {
         </div>
       )}
 
-      {/* Per-Route SEO + Social Share Photo Editor */}
+      {/* Per-Route SEO + Live SERP & Social Card Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-4 space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-[13px] font-bold text-neutral-600 uppercase tracking-wider">
+            <h3 className="text-[13px] font-bold text-neutral-600 uppercase tracking-wider tabular-nums">
               Page Routes ({routes.length})
             </h3>
-            <button
-              type="button"
-              onClick={() => {
-                const fresh: PageSeoRecord = {
-                  id: `seo-${Date.now()}`,
-                  routePath: '/new-page',
-                  pageLabel: 'Custom Route',
-                  metaTitle: '',
-                  metaDescription: '',
-                  keywords: '',
-                  ogImageUrl: '',
-                  canonicalPath: '/new-page',
-                  robots: 'index, follow',
-                };
-                setSelectedId(fresh.id);
-                setDraft(fresh);
-              }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E51B2A] text-white text-[12px] font-semibold cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Route
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fresh: PageSeoRecord = {
+                    id: `seo-${Date.now()}`,
+                    routePath: '/new-page',
+                    pageLabel: 'Custom Route',
+                    metaTitle: '',
+                    metaDescription: '',
+                    keywords: '',
+                    ogImageUrl: '',
+                    canonicalPath: '/new-page',
+                    robots: 'index, follow',
+                  };
+                  setSelectedId(fresh.id);
+                  setDraft(fresh);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E51B2A] text-white text-[12px] font-semibold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Route
+              </button>
+            )}
           </div>
           <div className="space-y-2">
             {routes.map((r) => {
@@ -364,40 +409,86 @@ export const AdminSeoPage: React.FC = () => {
                 <h2 className="text-[17px] font-bold text-neutral-900">
                   Route Metadata: {draft.routePath}
                 </h2>
-                <p className="text-[12px] text-neutral-500">
-                  Canonical URL: {siteOrigin}
+                <p className="text-[12px] text-neutral-500 font-mono">
+                  {siteOrigin}
                   {normalizeRoutePath(draft.canonicalPath || draft.routePath)}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setError('');
-                    setNotice('');
-                    try {
-                      await deletePageSeoRoute(draft.id);
-                      await refreshBootstrap(true);
-                      setSelectedId('');
-                      setDraft(null);
-                      setNotice(`Removed SEO route "${draft.routePath}".`);
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : 'Failed to delete SEO route.');
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-red-200 text-[#E51B2A] text-[12.5px] font-semibold cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveRoute}
-                  disabled={savingRoute}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E51B2A] text-white text-[12.5px] font-semibold cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {savingRoute ? 'Saving...' : 'Save SEO Profile'}
-                </button>
+              {canEdit && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteOpen(true)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-red-200 text-[#E51B2A] text-[12.5px] font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveRoute()}
+                    disabled={savingRoute}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E51B2A] text-white text-[12.5px] font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingRoute ? 'Saving...' : 'Save SEO Profile'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Live Google SERP & Social Card Preview */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-4 space-y-1.5">
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-neutral-400">
+                  Live Google Search Preview
+                </p>
+                <p className="text-[12px] text-emerald-700 truncate font-mono">
+                  {siteOrigin}
+                  {normalizeRoutePath(draft.canonicalPath || draft.routePath)}
+                </p>
+                <p className="text-[16px] font-semibold text-[#1a0dab] leading-snug line-clamp-1">
+                  {draft.metaTitle?.trim() || `${draft.pageLabel} | 360 Management`}
+                </p>
+                <p className="text-[12.5px] text-neutral-600 leading-relaxed line-clamp-2">
+                  {draft.metaDescription?.trim() ||
+                    'Add a compelling meta description to control how this page appears in Google Search.'}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 overflow-hidden flex flex-col">
+                <div className="px-3.5 py-2 border-b border-neutral-200 text-[10.5px] font-bold uppercase tracking-wider text-neutral-400">
+                  Social Link Share Card (OG Preview)
+                </div>
+                <div className="flex items-stretch flex-1">
+                  <div className="w-28 bg-white border-r border-neutral-200 shrink-0 flex items-center justify-center overflow-hidden">
+                    {draft.ogImageUrl ? (
+                      <img
+                        src={draft.ogImageUrl}
+                        alt="OG Preview"
+                        className={
+                          /\/logo\/|\.png(\?|$)/i.test(draft.ogImageUrl)
+                            ? 'w-full h-full object-contain p-2.5'
+                            : 'w-full h-full object-cover'
+                        }
+                      />
+                    ) : (
+                      <span className="text-[10px] font-semibold text-neutral-500 text-center px-2">
+                        No og:image
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-3 min-w-0 flex-1 flex flex-col justify-center">
+                    <p className="text-[10.5px] uppercase text-neutral-400 truncate">
+                      {siteOrigin.replace(/^https?:\/\//, '')}
+                    </p>
+                    <p className="text-[13px] font-bold text-neutral-900 truncate mt-0.5">
+                      {draft.metaTitle?.trim() || draft.pageLabel}
+                    </p>
+                    <p className="text-[11.5px] text-neutral-600 line-clamp-2 mt-0.5">
+                      {draft.metaDescription?.trim() || 'Social share description preview.'}
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -408,9 +499,10 @@ export const AdminSeoPage: React.FC = () => {
                 </label>
                 <input
                   type="text"
+                  disabled={!canEdit}
                   value={draft.pageLabel}
                   onChange={(e) => setDraft({ ...draft, pageLabel: e.target.value })}
-                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px] disabled:bg-neutral-50"
                 />
               </div>
               <div>
@@ -419,6 +511,7 @@ export const AdminSeoPage: React.FC = () => {
                 </label>
                 <input
                   type="text"
+                  disabled={!canEdit}
                   value={draft.routePath}
                   onChange={(e) =>
                     setDraft({
@@ -427,32 +520,48 @@ export const AdminSeoPage: React.FC = () => {
                       canonicalPath: e.target.value,
                     })
                   }
-                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px] disabled:bg-neutral-50"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
-                Meta Title (Google Search Headline)
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[12px] font-semibold text-neutral-700">
+                  Meta Title (Google Search Headline)
+                </label>
+                <span className={`text-[11.5px] font-semibold tabular-nums ${statusTone(seoMeter.titleStatus)}`}>
+                  {seoMeter.titleLength} chars · {seoMeter.titleHint}
+                </span>
+              </div>
               <input
                 type="text"
+                disabled={!canEdit}
                 value={draft.metaTitle || ''}
                 onChange={(e) => setDraft({ ...draft, metaTitle: e.target.value })}
-                className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px] disabled:bg-neutral-50"
               />
             </div>
 
             <div>
-              <label className="block text-[12px] font-semibold text-neutral-700 mb-1">
-                Meta Description
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[12px] font-semibold text-neutral-700">
+                  Meta Description
+                </label>
+                <span
+                  className={`text-[11.5px] font-semibold tabular-nums ${statusTone(
+                    seoMeter.descriptionStatus
+                  )}`}
+                >
+                  {seoMeter.descriptionLength} chars · {seoMeter.descriptionHint}
+                </span>
+              </div>
               <textarea
                 rows={3}
+                disabled={!canEdit}
                 value={draft.metaDescription || ''}
                 onChange={(e) => setDraft({ ...draft, metaDescription: e.target.value })}
-                className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px] disabled:bg-neutral-50"
               />
             </div>
 
@@ -463,10 +572,11 @@ export const AdminSeoPage: React.FC = () => {
                 </label>
                 <input
                   type="text"
+                  disabled={!canEdit}
                   value={draft.keywords || ''}
                   onChange={(e) => setDraft({ ...draft, keywords: e.target.value })}
                   placeholder="360 management, corporate solutions, ..."
-                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px] disabled:bg-neutral-50"
                 />
               </div>
               <div>
@@ -474,9 +584,10 @@ export const AdminSeoPage: React.FC = () => {
                   Robots Directive
                 </label>
                 <select
+                  disabled={!canEdit}
                   value={draft.robots || 'index, follow'}
                   onChange={(e) => setDraft({ ...draft, robots: e.target.value })}
-                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px]"
+                  className="w-full rounded-lg border border-neutral-300 px-3.5 py-2 text-[13.5px] disabled:bg-neutral-50"
                 >
                   <option value="index, follow">index, follow (Public Search)</option>
                   <option value="noindex, nofollow">noindex, nofollow (Hidden)</option>
@@ -494,6 +605,16 @@ export const AdminSeoPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        title={`Delete SEO route "${draft?.routePath || ''}"?`}
+        description="This removes custom metadata and OG settings for this route."
+        confirmLabel="Delete Route"
+        busy={savingRoute}
+        onConfirm={handleConfirmDeleteRoute}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
     </AdminShell>
   );
 };

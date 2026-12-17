@@ -1,4 +1,5 @@
 import type {
+  AuditLogEntry,
   BrandCategoryEntity,
   CmsBrandEntity,
   CmsNewsArticle,
@@ -91,6 +92,7 @@ export interface AdminBootstrapPayload {
   enquiries: EnquiryRecord[];
   media: MediaLibraryItem[];
   users: CmsUserAccount[];
+  auditLogs?: AuditLogEntry[];
   storageMode: string;
   supabaseStatus?: {
     url: string;
@@ -106,6 +108,7 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
   headers.set('Accept', 'application/json');
+  headers.set('X-Requested-With', 'XMLHttpRequest');
   if (inMemoryAdminToken) {
     headers.set('Authorization', `Bearer ${inMemoryAdminToken}`);
   }
@@ -408,3 +411,73 @@ export async function deleteCmsUserAccount(id: string): Promise<void> {
     method: 'DELETE',
   });
 }
+
+export async function changeOwnAdminPassword(payload: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<void> {
+  await adminFetch('/api/admin/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bulkUpdateEnquiries(payload: {
+  action: 'status' | 'delete';
+  ids: string[];
+  status?: EnquiryRecord['status'];
+}): Promise<{ affected: number }> {
+  return adminFetch<{ affected: number }>('/api/admin/enquiries/bulk', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function refreshAdminMediaList(): Promise<MediaLibraryItem[]> {
+  const res = await adminFetch<{ media: MediaLibraryItem[] }>('/api/admin/media?refresh=1');
+  return res.media;
+}
+
+export async function bulkDeleteMediaItems(ids: string[]): Promise<{ deletedCount: number }> {
+  return adminFetch<{ deletedCount: number }>('/api/admin/media/bulk-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export async function downloadCmsBackupJson(): Promise<void> {
+  const headers = new Headers({ 'X-Requested-With': 'XMLHttpRequest' });
+  if (inMemoryAdminToken) {
+    headers.set('Authorization', `Bearer ${inMemoryAdminToken}`);
+  }
+  const res = await fetch('/api/admin/backup/export', {
+    headers,
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Failed to download CMS backup.');
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = `360-cms-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+export async function importCmsBackupJson(
+  payload: unknown
+): Promise<{
+  restored: boolean;
+  counts: { brands: number; news: number; clients: number; feedbacks: number; pageSeo: number };
+}> {
+  return adminFetch('/api/admin/backup/import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
